@@ -8,6 +8,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { toast } from "sonner";
 import moment from "moment";
 import "moment/locale/pt-br";
+import { normalizarVariedade, isVariedadeFixa, isVariedadeGirassol } from "@/lib/coresVariedades";
 moment.locale("pt-br");
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
@@ -26,13 +27,11 @@ function navigateWeekCalc(semana, ano, dir) {
 }
 
 const ANAST_60 = ['fuego', 'magnum', 'fiebre'];
-const isAnastasia = (n) => (n || '').toLowerCase().includes('anastasia');
-const isAnast60   = (n) => isAnastasia(n) && ANAST_60.some(v => (n||'').toLowerCase().includes(v));
+const nomeCanonico = (n) => normalizarVariedade(n || '').toLowerCase();
+const isAnastasia = (n) => nomeCanonico(n).includes('anastasia');
+const isAnast60   = (n) => isAnastasia(n) && ANAST_60.some(v => nomeCanonico(n).includes(v));
 const isAnast80   = (n) => isAnastasia(n) && !isAnast60(n);
-const isFloraFixa = (n) => {
-  const l = (n||'').toLowerCase();
-  return ['sinzii','tasmania','klara','piuma','shooting','oshi','supreme','girassol','sunflower'].some(v => l.includes(v));
-};
+const isFloraFixa = (n) => isVariedadeFixa(n) || isVariedadeGirassol(n);
 
 // ─── Linha de destino ──────────────────────────────────────────────────────────
 function DestinoRow({ emoji, label, previsto, enviado, onEnvChange, prevIsAuto, saved }) {

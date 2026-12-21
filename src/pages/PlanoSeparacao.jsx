@@ -24,7 +24,7 @@ const semanaAtual = () => moment().isoWeek();
 const anoAtual = () => moment().isoWeekYear();
 const valorInteiro = (valor) => { const n = parseInt(valor, 10); return Number.isFinite(n) && n > 0 ? n : 0; };
 const isCrisantemo = (variedade) => !isVariedadeFixa(variedade) && !isVariedadeGirassol(variedade);
-const isAnastasia = (variedade = "") => String(variedade).toLowerCase().includes("anastasia");
+const isAnastasia = (variedade = "") => normalizarVariedade(variedade).toLowerCase().includes("anastasia");
 
 function periodoSemana(semana, ano) {
   const inicio = moment().isoWeekYear(ano).isoWeek(semana).startOf("isoWeek");
