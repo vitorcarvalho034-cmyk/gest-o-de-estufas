@@ -84,7 +84,7 @@ export default function PrevisaoColheita() {
         const chave = canonico.toLowerCase().replace(/\s+/g, " ").trim();
         if (!unicos.has(chave)) unicos.set(chave, canonico);
       });
-      setVariedadesPlantadas([...unicos.values()].sort((a, b) => a.localeCompare(b, "pt-BR")));
+      setVariedadesPlantadas([...unicos.values()].map((nome) => nome.toUpperCase()).sort((a, b) => a.localeCompare(b, "pt-BR")));
     } catch (e) {
       console.warn("loadVariedadesDisponiveis error:", e);
       setVariedadesPlantadas(VARIEDADES);
@@ -185,7 +185,7 @@ export default function PrevisaoColheita() {
       toast.error("Preencha variedade e hastes previstas");
       return;
     }
-    const variedadeCanonica = normalizarVariedade(form.variedade);
+    const variedadeCanonica = normalizarVariedade(form.variedade).toUpperCase();
     const data = {
       semana, ano,
       variedade: variedadeCanonica,
@@ -226,7 +226,7 @@ export default function PrevisaoColheita() {
       const harvestWeek = harvestDate.isoWeek();
       const harvestYear = harvestDate.year();
       if (harvestWeek !== semana || harvestYear !== ano) return;
-      const key = normalizarVariedade(p.variedade);
+      const key = normalizarVariedade(p.variedade).toUpperCase();
       if (!grouped[key]) grouped[key] = { variedade: key, hastes: 0 };
       // Estimate: ~0.5 hastes per muda
       grouped[key].hastes += Math.round((p.quantidade || 0) * 0.5);
@@ -475,7 +475,7 @@ export default function PrevisaoColheita() {
         previsoes.forEach((p) => {
           const variedadeCanonica = normalizarVariedade(p.variedade || "");
           const key = variedadeCanonica.toLowerCase().replace(/\s+/g, " ").trim();
-          if (!agrupado[key]) agrupado[key] = { variedade: variedadeCanonica, total: 0 };
+          if (!agrupado[key]) agrupado[key] = { variedade: variedadeCanonica.toUpperCase(), total: 0 };
           agrupado[key].total += (p.hastes_previstas ?? p.pressas_previstas) || 0;
         });
         const itensCores = agruparPorCor(Object.values(agrupado).map(l => ({ variedade: l.variedade, quantidade: l.total })));
@@ -537,7 +537,7 @@ export default function PrevisaoColheita() {
               const variedadeCanonica = normalizarVariedade(p.variedade || "");
               const key = variedadeCanonica.toLowerCase().replace(/\s+/g, " ").trim();
               if (!agrupado[key]) {
-                agrupado[key] = { variedade: variedadeCanonica, total: 0, ids: [] };
+                agrupado[key] = { variedade: variedadeCanonica.toUpperCase(), total: 0, ids: [] };
               }
               agrupado[key].total += (p.hastes_previstas ?? p.pressas_previstas) || 0;
               agrupado[key].ids.push(p.id);
@@ -628,7 +628,7 @@ export default function PrevisaoColheita() {
                     <TableBody>
                       {itensMostrar.map((p) => (
                         <TableRow key={p.id}>
-                          <TableCell className="font-medium">{normalizarVariedade(p.variedade)}</TableCell>
+                          <TableCell className="font-medium">{normalizarVariedade(p.variedade).toUpperCase()}</TableCell>
                           <TableCell className="text-muted-foreground">{p.vao ? `Vão ${p.vao}` : "—"}</TableCell>
                           <TableCell className="text-right font-semibold">{((p.hastes_previstas ?? p.pressas_previstas) || 0).toLocaleString("pt-BR")}</TableCell>
                           <TableCell>
@@ -719,14 +719,14 @@ export default function PrevisaoColheita() {
               <Input
                 placeholder="Ex: Anastasia Fuego"
                 value={form.variedade}
-                onChange={(e) => updateForm("variedade", e.target.value)}
+                onChange={(e) => updateForm("variedade", e.target.value.toUpperCase())}
               />
               {variedadesPlantadas.length > 0 && (
                 <div className="space-y-1.5">
                   <Input
                     placeholder="Buscar variedade..."
                     value={buscaVariedade}
-                    onChange={(e) => setBuscaVariedade(e.target.value)}
+                    onChange={(e) => setBuscaVariedade(e.target.value.toUpperCase())}
                     className="h-7 text-xs"
                   />
                   <div className="flex flex-wrap gap-1.5 max-h-40 overflow-y-auto">
