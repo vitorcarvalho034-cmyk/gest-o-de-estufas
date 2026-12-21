@@ -1,7 +1,7 @@
 import { useState, useEffect } from "react";
 import { previsaoColheitaAPI, plantiosAPI, canteirosAPI, pautaSemanaAPI } from "@/api/supabaseClient";
 import { VARIEDADES } from "@/lib/variedades";
-import { agruparPorCor, PALETA_CORES, getCorVariedade } from "@/lib/coresVariedades";
+import { agruparPorCor, PALETA_CORES, getCorVariedade, normalizarVariedade } from "@/lib/coresVariedades";
 import { CalendarClock, Plus, ChevronLeft, ChevronRight, Trash2, Zap, Clock, Leaf } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -77,11 +77,12 @@ export default function PrevisaoColheita() {
       const nomes = [...(plantios || []), ...(canteiros || [])]
         .map((item) => item.variedade || item.variedade_nome || item.nome_variedade)
         .filter((nome) => typeof nome === "string" && nome.trim())
-        .map((nome) => nome.trim());
+        .map((nome) => normalizarVariedade(nome));
       const unicos = new Map();
       [...VARIEDADES, ...nomes].forEach((nome) => {
-        const chave = nome.toLowerCase();
-        if (!unicos.has(chave)) unicos.set(chave, nome);
+        const canonico = normalizarVariedade(nome);
+        const chave = canonico.toLowerCase().replace(/\s+/g, " ").trim();
+        if (!unicos.has(chave)) unicos.set(chave, canonico);
       });
       setVariedadesPlantadas([...unicos.values()].sort((a, b) => a.localeCompare(b, "pt-BR")));
     } catch (e) {
@@ -184,9 +185,10 @@ export default function PrevisaoColheita() {
       toast.error("Preencha variedade e hastes previstas");
       return;
     }
+    const variedadeCanonica = normalizarVariedade(form.variedade);
     const data = {
       semana, ano,
-      variedade: form.variedade,
+      variedade: variedadeCanonica,
       pressas_previstas: parseInt(form.hastes_previstas),
       estufa: form.estufa || undefined,
       vao: form.vao || undefined,
@@ -224,7 +226,7 @@ export default function PrevisaoColheita() {
       const harvestWeek = harvestDate.isoWeek();
       const harvestYear = harvestDate.year();
       if (harvestWeek !== semana || harvestYear !== ano) return;
-      const key = p.variedade;
+      const key = normalizarVariedade(p.variedade);
       if (!grouped[key]) grouped[key] = { variedade: key, hastes: 0 };
       // Estimate: ~0.5 hastes per muda
       grouped[key].hastes += Math.round((p.quantidade || 0) * 0.5);
@@ -471,8 +473,9 @@ export default function PrevisaoColheita() {
       {previsoes.length > 0 && (() => {
         const agrupado = {};
         previsoes.forEach((p) => {
-          const key = (p.variedade || "").trim().toLowerCase();
-          if (!agrupado[key]) agrupado[key] = { variedade: (p.variedade || "").trim(), total: 0 };
+          const variedadeCanonica = normalizarVariedade(p.variedade || "");
+          const key = variedadeCanonica.toLowerCase().replace(/\s+/g, " ").trim();
+          if (!agrupado[key]) agrupado[key] = { variedade: variedadeCanonica, total: 0 };
           agrupado[key].total += (p.hastes_previstas ?? p.pressas_previstas) || 0;
         });
         const itensCores = agruparPorCor(Object.values(agrupado).map(l => ({ variedade: l.variedade, quantidade: l.total })));
@@ -531,9 +534,10 @@ export default function PrevisaoColheita() {
             // Agrupar variedades com mesmo nome somando as hastes
             const agrupado = {};
             previsoes.forEach((p) => {
-              const key = (p.variedade || "").trim().toLowerCase();
+              const variedadeCanonica = normalizarVariedade(p.variedade || "");
+              const key = variedadeCanonica.toLowerCase().replace(/\s+/g, " ").trim();
               if (!agrupado[key]) {
-                agrupado[key] = { variedade: (p.variedade || "").trim(), total: 0, ids: [] };
+                agrupado[key] = { variedade: variedadeCanonica, total: 0, ids: [] };
               }
               agrupado[key].total += (p.hastes_previstas ?? p.pressas_previstas) || 0;
               agrupado[key].ids.push(p.id);
@@ -624,7 +628,7 @@ export default function PrevisaoColheita() {
                     <TableBody>
                       {itensMostrar.map((p) => (
                         <TableRow key={p.id}>
-                          <TableCell className="font-medium">{p.variedade}</TableCell>
+                          <TableCell className="font-medium">{normalizarVariedade(p.variedade)}</TableCell>
                           <TableCell className="text-muted-foreground">{p.vao ? `Vão ${p.vao}` : "—"}</TableCell>
                           <TableCell className="text-right font-semibold">{((p.hastes_previstas ?? p.pressas_previstas) || 0).toLocaleString("pt-BR")}</TableCell>
                           <TableCell>
