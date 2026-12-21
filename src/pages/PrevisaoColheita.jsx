@@ -186,10 +186,17 @@ export default function PrevisaoColheita() {
       return;
     }
     const variedadeCanonica = normalizarVariedade(form.variedade).toUpperCase();
+    const quantidadeNova = parseInt(form.hastes_previstas, 10) || 0;
+    const estufaSelecionada = form.estufa ? String(form.estufa) : null;
+    const existente = previsoes.find((previsao) => {
+      const mesmaVariedade = normalizarVariedade(previsao.variedade || "").toUpperCase() === variedadeCanonica;
+      const mesmaEstufa = (previsao.estufa == null ? null : String(previsao.estufa)) === estufaSelecionada;
+      return mesmaVariedade && mesmaEstufa;
+    });
     const data = {
       semana, ano,
       variedade: variedadeCanonica,
-      pressas_previstas: parseInt(form.hastes_previstas),
+      pressas_previstas: quantidadeNova,
       estufa: form.estufa || undefined,
       vao: form.vao || undefined,
     };
@@ -198,8 +205,18 @@ export default function PrevisaoColheita() {
       window.dispatchEvent(new Event('offline-queue-updated'));
       toast.success("📴 Previsão salva offline — será sincronizada quando houver conexão");
     } else {
-      await previsaoColheitaAPI.create(data);
-      toast.success("✅ Previsão adicionada — continue lançando!");
+      if (existente?.id) {
+        const quantidadeAtual = Number(existente.hastes_previstas ?? existente.pressas_previstas) || 0;
+        const campoQuantidade = existente.hastes_previstas != null ? "hastes_previstas" : "pressas_previstas";
+        await previsaoColheitaAPI.update(existente.id, {
+          variedade: variedadeCanonica,
+          [campoQuantidade]: quantidadeAtual + quantidadeNova,
+        });
+        toast.success(`✅ Previsão somada — total: ${(quantidadeAtual + quantidadeNova).toLocaleString("pt-BR")} hastes`);
+      } else {
+        await previsaoColheitaAPI.create(data);
+        toast.success("✅ Previsão adicionada — continue lançando!");
+      }
     }
     // Não fecha o dialog — limpa o formulário para o próximo lançamento
     setForm((anterior) => ({ ...anterior, variedade: "", hastes_previstas: "", vao: null }));
