@@ -17,6 +17,22 @@ export const ALIAS_VARIEDADES = {
   "cal.orange":            "Calimero Orange",
   "cal. orange":           "Calimero Orange",
   "calimero orange":       "Calimero Orange",
+  "calimero.snow":         "Calimero Snow",
+  "calimero orange 1000":  "Calimero Orange",
+
+  // ── Nomes equivalentes informados pela fazenda ─────────────────────────────
+  // Zembla Green e Zembla Green N são variedades diferentes: não associar.
+  "zembla green":          "Zembla Green",
+  "zembla green n":        "Zembla Green N",
+  "vespa crean":           "Vespa Cream",
+  "vespa cream":           "Vespa Cream",
+  "vasoa splendid":        "Vespa Splendid",
+  "navasha":               "Naivaisha",
+  "naivaisha":             "Naivaisha",
+  "dutsmaster":            "Dutchmaster",
+  "dutchamaster":          "Dutchmaster",
+  "dutchumaster":          "Dutchmaster",
+  "dtchumaster":           "Dutchmaster",
 
   // ── Anastasia Fuego Dark (variações Desb.) ────────────────────────────────
   "desb. anastasia fuego dark":  "Anastasia Fuego Dark",
@@ -124,6 +140,16 @@ export const ALIAS_VARIEDADES = {
   "anastasia green dark":        "Anastasia Green Dark",
   "anast. dark green":            "Anastasia Green Dark",
   "anast.dark green":             "Anastasia Green Dark",
+  "anat. dak green":              "Anastasia Green Dark",
+  "anat.dak green":               "Anastasia Green Dark",
+  "anat dark green":              "Anastasia Green Dark",
+  "anat.dark green":              "Anastasia Green Dark",
+  "anat. dark greem":             "Anastasia Green Dark",
+  "anat.dark greem":              "Anastasia Green Dark",
+  "anast. dak green":             "Anastasia Green Dark",
+  "anast.dak green":              "Anastasia Green Dark",
+  "anast dark greem":             "Anastasia Green Dark",
+  "anast.dark greem":             "Anastasia Green Dark",
 
   // ── Sorbet / Sobert Vanilla (erro de digitação) ───────────────────────────
   "sorbet vanilla":        "Sorbet Vanilla",
