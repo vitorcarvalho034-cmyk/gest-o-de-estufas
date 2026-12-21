@@ -57,12 +57,18 @@ export const ALIAS_VARIEDADES = {
   "desb. herrera":         "Anastasia Herrera",
   "desb.herrera":          "Anastasia Herrera",
   "anastasia herrera":     "Anastasia Herrera",
+  "anast. herrera":         "Anastasia Herrera",
+  "anast.herrera":          "Anastasia Herrera",
+  "anast herrera":          "Anastasia Herrera",
 
   // ── Anastasia Magnum ──────────────────────────────────────────────────────
   "magnum":                "Anastasia Magnum",
   "desb. magnum":          "Anastasia Magnum",
   "desb.magnum":           "Anastasia Magnum",
   "anastasia magnum":      "Anastasia Magnum",
+  "anast. magnum":          "Anastasia Magnum",
+  "anast.magnum":           "Anastasia Magnum",
+  "anast magnum":           "Anastasia Magnum",
 
   // ── Anastasia Lotso ───────────────────────────────────────────────────────
   "lotso":                 "Anastasia Lotso",
@@ -78,12 +84,18 @@ export const ALIAS_VARIEDADES = {
   "desb. boda":            "Anastasia Boda",
   "desb.boda":             "Anastasia Boda",
   "anastasia boda":        "Anastasia Boda",
+  "anast. boda":            "Anastasia Boda",
+  "anast.boda":             "Anastasia Boda",
+  "anast boda":             "Anastasia Boda",
 
   // ── Anastasia Fiebre ──────────────────────────────────────────────────────
   "fiebre":                "Anastasia Fiebre",
   "desb. fiebre":          "Anastasia Fiebre",
   "desb.fiebre":           "Anastasia Fiebre",
   "anastasia fiebre":      "Anastasia Fiebre",
+  "anast. fiebre":          "Anastasia Fiebre",
+  "anast.fiebre":           "Anastasia Fiebre",
+  "anast fiebre":           "Anastasia Fiebre",
 
   // ── Anastasia Chispa ──────────────────────────────────────────────────────
   "chispa":                "Anastasia Chispa",
@@ -110,6 +122,8 @@ export const ALIAS_VARIEDADES = {
   "anastasia dark green":        "Anastasia Green Dark",
   "dark green":                  "Anastasia Green Dark",
   "anastasia green dark":        "Anastasia Green Dark",
+  "anast. dark green":            "Anastasia Green Dark",
+  "anast.dark green":             "Anastasia Green Dark",
 
   // ── Sorbet / Sobert Vanilla (erro de digitação) ───────────────────────────
   "sorbet vanilla":        "Sorbet Vanilla",
