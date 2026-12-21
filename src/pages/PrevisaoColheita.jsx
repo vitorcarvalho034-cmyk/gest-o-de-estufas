@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { previsaoColheitaAPI, plantiosAPI, pautaSemanaAPI } from "@/api/supabaseClient";
+import { previsaoColheitaAPI, plantiosAPI, canteirosAPI, pautaSemanaAPI } from "@/api/supabaseClient";
 import { VARIEDADES } from "@/lib/variedades";
 import { agruparPorCor, PALETA_CORES, getCorVariedade } from "@/lib/coresVariedades";
 import { CalendarClock, Plus, ChevronLeft, ChevronRight, Trash2, Zap, Clock, Leaf } from "lucide-react";
@@ -34,18 +34,23 @@ export default function PrevisaoColheita() {
   const [viewMode, setViewMode] = useState("total"); // "total" | "por_estufa"
   const [cestosMercadoInput, setCestosMercadoInput] = useState("");
   const [mercadoConfirmado, setMercadoConfirmado] = useState(false);
-  const [variedadesPlantadas] = useState(VARIEDADES);
+  const [variedadesPlantadas, setVariedadesPlantadas] = useState(VARIEDADES);
   const [buscaVariedade, setBuscaVariedade] = useState("");
   const [filtroCor, setFiltroCor] = useState("todas");
   const [canteirosProximos, setCanteirosProximos] = useState([]);
   const [semana, setSemana] = useState(getCurrentWeek());
   const [ano, setAno] = useState(getCurrentYear());
-  const [form, setForm] = useState({
+  const [form, setForm] = useState(() => ({
     variedade: "",
     hastes_previstas: "",
-    estufa: null,
+    estufa: (() => {
+      try {
+        const valor = localStorage.getItem("previsao_estufa_fixa");
+        return valor ? parseInt(valor, 10) : null;
+      } catch (_) { return null; }
+    })(),
     vao: null,
-  });
+  }));
 
   function mercadoKey(s, a) { return `mercado_cestos_${a}_${s}`; }
 
@@ -61,11 +66,33 @@ export default function PrevisaoColheita() {
     }
   }
 
-  // Variedades carregadas da lista centralizada (não do banco)
+  // A lista centralizada é a base, mas também incorporamos variedades novas
+  // já usadas nos plantios/canteiros para que elas apareçam nesta tela.
+  async function loadVariedadesDisponiveis() {
+    try {
+      const [plantios, canteiros] = await Promise.all([
+        plantiosAPI.list(1000),
+        canteirosAPI.list(),
+      ]);
+      const nomes = [...(plantios || []), ...(canteiros || [])]
+        .map((item) => item.variedade || item.variedade_nome || item.nome_variedade)
+        .filter((nome) => typeof nome === "string" && nome.trim())
+        .map((nome) => nome.trim());
+      const unicos = new Map();
+      [...VARIEDADES, ...nomes].forEach((nome) => {
+        const chave = nome.toLowerCase();
+        if (!unicos.has(chave)) unicos.set(chave, nome);
+      });
+      setVariedadesPlantadas([...unicos.values()].sort((a, b) => a.localeCompare(b, "pt-BR")));
+    } catch (e) {
+      console.warn("loadVariedadesDisponiveis error:", e);
+      setVariedadesPlantadas(VARIEDADES);
+    }
+  }
 
   async function loadCanteirosProximos() {
     try {
-    const plantios = await plantiosAPI.list(500);
+    const plantios = await plantiosAPI.list(1000);
     const hoje = moment();
     const semanaAtual = hoje.isoWeek();
     const anoAtual = hoje.year();
@@ -128,10 +155,19 @@ export default function PrevisaoColheita() {
     });
   }, [semana, ano]);
 
-  useEffect(() => { loadCanteirosProximos(); }, []);
+  useEffect(() => {
+    loadCanteirosProximos();
+    loadVariedadesDisponiveis();
+  }, []);
 
   function updateForm(field, value) {
-    setForm({ ...form, [field]: value });
+    setForm((anterior) => ({ ...anterior, [field]: value }));
+    if (field === "estufa") {
+      try {
+        if (value) localStorage.setItem("previsao_estufa_fixa", String(value));
+        else localStorage.removeItem("previsao_estufa_fixa");
+      } catch (_) {}
+    }
   }
 
   function navigateWeek(dir) {
@@ -164,13 +200,13 @@ export default function PrevisaoColheita() {
       toast.success("✅ Previsão adicionada — continue lançando!");
     }
     // Não fecha o dialog — limpa o formulário para o próximo lançamento
-    setForm({ variedade: "", hastes_previstas: "", estufa: null, vao: null });
+    setForm((anterior) => ({ ...anterior, variedade: "", hastes_previstas: "", vao: null }));
     loadPrevisoes();
   }
 
   function handleConcluir() {
     setDialogOpen(false);
-    setForm({ variedade: "", hastes_previstas: "", estufa: null, vao: null });
+    setForm((anterior) => ({ ...anterior, variedade: "", hastes_previstas: "", vao: null }));
   }
 
   async function handleDelete(id) {
