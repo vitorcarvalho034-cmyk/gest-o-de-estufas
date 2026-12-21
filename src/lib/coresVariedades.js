@@ -49,6 +49,9 @@ export const ALIAS_VARIEDADES = {
   "cipria sem desbotonar": "Anastasia Cipria",
   "anastasia cipria":      "Anastasia Cipria",
   "anastasia  cipria":     "Anastasia Cipria",
+  "anast. cipria":          "Anastasia Cipria",
+  "anast.cipria":           "Anastasia Cipria",
+  "anast cipria":           "Anastasia Cipria",
 
   // ── Anastasia Herrera ─────────────────────────────────────────────────────
   "desb. herrera":         "Anastasia Herrera",
@@ -66,6 +69,9 @@ export const ALIAS_VARIEDADES = {
   "desb. lotso":           "Anastasia Lotso",
   "desb.lotso":            "Anastasia Lotso",
   "anastasia lotso":       "Anastasia Lotso",
+  "anast. lotso":           "Anastasia Lotso",
+  "anast.lotso":            "Anastasia Lotso",
+  "anast lotso":            "Anastasia Lotso",
 
   // ── Anastasia Boda ────────────────────────────────────────────────────────
   "boda":                  "Anastasia Boda",
@@ -84,12 +90,18 @@ export const ALIAS_VARIEDADES = {
   "desb. chispa":          "Anastasia Chispa",
   "desb.chispa":           "Anastasia Chispa",
   "anastasia chispa":      "Anastasia Chispa",
+  "anast. chispa":          "Anastasia Chispa",
+  "anast.chispa":           "Anastasia Chispa",
+  "anast chispa":           "Anastasia Chispa",
 
   // ── Anastasia Sunny ───────────────────────────────────────────────────────
   "sunny":                 "Anastasia Sunny",
   "desb. anastasia sunny": "Anastasia Sunny",
   "desb.anastasia sunny":  "Anastasia Sunny",
   "anastasia sunny":       "Anastasia Sunny",
+  "anast. sunny":           "Anastasia Sunny",
+  "anast.sunny":            "Anastasia Sunny",
+  "anast sunny":            "Anastasia Sunny",
 
   // ── Anastasia Dark Green ──────────────────────────────────────────────────
   "desb. anastasia dark green":  "Anastasia Green Dark",
