@@ -21,9 +21,9 @@ export const ALIAS_VARIEDADES = {
   "calimero orange 1000":  "Calimero Orange",
 
   // ── Nomes equivalentes informados pela fazenda ─────────────────────────────
-  // Zembla Green e Zembla Green N são variedades diferentes: não associar.
+  // Zembla Green N é uma forma incorreta: o nome oficial é Zembla Green.
   "zembla green":          "Zembla Green",
-  "zembla green n":        "Zembla Green N",
+  "zembla green n":        "Zembla Green",
   "vespa crean":           "Vespa Cream",
   "vespa cream":           "Vespa Cream",
   "vasoa splendid":        "Vespa Splendid",
