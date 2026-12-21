@@ -1,10 +1,36 @@
 import { createClient } from '@supabase/supabase-js';
 import { normalizarColheitaParaSalvar, normalizarColheitaParaLeitura } from "@/lib/colheitaHastes";
+import { normalizarVariedade } from "@/lib/coresVariedades";
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || '';
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || '';
 
 export const supabase = createClient(supabaseUrl, supabaseAnonKey);
+
+// Centraliza a associação dos nomes no momento da gravação.
+function normalizarDadosVariedade(dados = {}) {
+  const payload = { ...dados };
+  if (typeof payload.variedade === 'string' && payload.variedade.trim()) {
+    payload.variedade = normalizarVariedade(payload.variedade);
+  }
+  if (typeof payload.nome_variedade === 'string' && payload.nome_variedade.trim()) {
+    payload.nome_variedade = normalizarVariedade(payload.nome_variedade);
+  }
+  if (Array.isArray(payload.variedades)) {
+    payload.variedades = payload.variedades.map((item) => {
+      if (!item || typeof item !== 'object') return item;
+      const normalizado = { ...item };
+      if (typeof normalizado.nome === 'string' && normalizado.nome.trim()) {
+        normalizado.nome = normalizarVariedade(normalizado.nome);
+      }
+      if (typeof normalizado.variedade === 'string' && normalizado.variedade.trim()) {
+        normalizado.variedade = normalizarVariedade(normalizado.variedade);
+      }
+      return normalizado;
+    });
+  }
+  return payload;
+}
 
 // ─── Cache helpers ────────────────────────────────────────────────────────────
 const CACHE_TTL = 5 * 60 * 1000; // 5 minutos
@@ -82,13 +108,15 @@ export const canteirosAPI = {
     return data;
   },
   create: async (data) => {
-    const { data: result, error } = await supabase.from('canteiros').insert([data]).select().single();
+    const payload = normalizarDadosVariedade(data);
+    const { data: result, error } = await supabase.from('canteiros').insert([payload]).select().single();
     if (error) throw error;
     localStorage.removeItem('cache_canteiros');
     return result;
   },
   update: async (id, data) => {
-    const { data: result, error } = await supabase.from('canteiros').update(data).eq('id', id).select().single();
+    const payload = normalizarDadosVariedade(data);
+    const { data: result, error } = await supabase.from('canteiros').update(payload).eq('id', id).select().single();
     if (error) throw error;
     localStorage.removeItem('cache_canteiros');
     return result;
@@ -128,7 +156,8 @@ export const plantiosAPI = {
     return data;
   },
   create: async (data) => {
-    const { data: result, error } = await supabase.from('plantios').insert([data]).select().single();
+    const payload = normalizarDadosVariedade(data);
+    const { data: result, error } = await supabase.from('plantios').insert([payload]).select().single();
     if (error) throw error;
     localStorage.removeItem('cache_plantios_500');
     localStorage.removeItem('cache_plantios_200');
@@ -136,7 +165,8 @@ export const plantiosAPI = {
     return result;
   },
   update: async (id, data) => {
-    const { data: result, error } = await supabase.from('plantios').update(data).eq('id', id).select().single();
+    const payload = normalizarDadosVariedade(data);
+    const { data: result, error } = await supabase.from('plantios').update(payload).eq('id', id).select().single();
     if (error) throw error;
     localStorage.removeItem('cache_plantios_500');
     localStorage.removeItem('cache_plantios_200');
@@ -203,7 +233,7 @@ export const colheitasAPI = {
     return normalizarColheitaParaLeitura(data);
   },
   create: async (data) => {
-    const payload = normalizarColheitaParaSalvar(data);
+    const payload = normalizarDadosVariedade(normalizarColheitaParaSalvar(data));
     const { data: result, error } = await supabase.from('colheitas').insert([payload]).select().single();
     if (error) throw error;
     // Limpar todos os caches de colheitas
@@ -211,7 +241,7 @@ export const colheitasAPI = {
     return result;
   },
   update: async (id, data) => {
-    const payload = normalizarColheitaParaSalvar(data);
+    const payload = normalizarDadosVariedade(normalizarColheitaParaSalvar(data));
     const { data: result, error } = await supabase.from('colheitas').update(payload).eq('id', id).select().single();
     if (error) throw error;
     Object.keys(localStorage).filter(k => k.startsWith('cache_colheitas')).forEach(k => localStorage.removeItem(k));
@@ -287,13 +317,15 @@ export const descartesAPI = {
     return data;
   },
   create: async (data) => {
-    const { data: result, error } = await supabase.from('descartes').insert([data]).select().single();
+    const payload = normalizarDadosVariedade(data);
+    const { data: result, error } = await supabase.from('descartes').insert([payload]).select().single();
     if (error) throw error;
     Object.keys(localStorage).filter(k => k.startsWith('cache_descartes')).forEach(k => localStorage.removeItem(k));
     return result;
   },
   update: async (id, data) => {
-    const { data: result, error } = await supabase.from('descartes').update(data).eq('id', id).select().single();
+    const payload = normalizarDadosVariedade(data);
+    const { data: result, error } = await supabase.from('descartes').update(payload).eq('id', id).select().single();
     if (error) throw error;
     Object.keys(localStorage).filter(k => k.startsWith('cache_descartes')).forEach(k => localStorage.removeItem(k));
     return result;
@@ -325,13 +357,15 @@ export const previsaoColheitaAPI = {
     return data;
   },
   create: async (data) => {
-    const { data: result, error } = await supabase.from('previsao_colheita').insert([data]).select().single();
+    const payload = normalizarDadosVariedade(data);
+    const { data: result, error } = await supabase.from('previsao_colheita').insert([payload]).select().single();
     if (error) throw error;
     localStorage.removeItem('cache_previsao_500');
     return result;
   },
   update: async (id, data) => {
-    const { data: result, error } = await supabase.from('previsao_colheita').update(data).eq('id', id).select().single();
+    const payload = normalizarDadosVariedade(data);
+    const { data: result, error } = await supabase.from('previsao_colheita').update(payload).eq('id', id).select().single();
     if (error) throw error;
     localStorage.removeItem('cache_previsao_500');
     return result;
