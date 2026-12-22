@@ -48,7 +48,6 @@ export const VARIEDADES = [
   "JINDA",
   "PAULINA",
   "ALEMANI",
-  "CHIPA",
   "CHIKORITA",
   "MACARRON PINK",
   "MACARRON SCARLAT",

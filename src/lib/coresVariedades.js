@@ -211,6 +211,7 @@ export const ALIAS_VARIEDADES = {
   "macarron bluee":         "Macarron Blue",
   "chikorota":              "Chikorita",
   "saiz":                   "Sainz",
+  "chipa":                  "Anastasia Chispa",
   "girrasol":               "Girassol",
   "girrassol":              "Girassol",
   "girasssol":              "Girassol",
@@ -343,6 +344,8 @@ export const VARIEDADES_FIXAS = [
   "Tasmania Rose",
   "Klara Skylight", "Klara Silvery Pink", "Piuma Dark Blue",
   "Shooting Star", "Oshi Pink", "Supreme Whitelight",
+  "Macarron Pink", "Macarron Scarlat", "Macarron Deep Blue",
+  "Macarron White", "Macarron Rose", "Macarron Blue",
 ];
 
 // Variedades de Girassol — destino fixo Barracão, 50 hastes/cesto
