@@ -1,7 +1,7 @@
 import { Toaster } from "@/components/ui/toaster"
 import { QueryClientProvider } from '@tanstack/react-query'
 import { queryClientInstance } from '@/lib/query-client'
-import { BrowserRouter as Router, Route, Routes } from 'react-router-dom';
+import { BrowserRouter as Router, Route, Routes, Navigate } from 'react-router-dom';
 import PageNotFound from './lib/PageNotFound';
 import { AuthProvider, useAuth } from '@/lib/AuthContext';
 import UserNotRegisteredError from '@/components/UserNotRegisteredError';
@@ -12,12 +12,12 @@ import Plantio from './pages/Plantio';
 import Colheita from './pages/Colheita';
 import Descarte from './pages/Descarte';
 import PrevisaoColheita from './pages/PrevisaoColheita';
-import Produtividade from './pages/Produtividade';
 import Historico from './pages/Historico';
 import GerenciarCiclos from './pages/GerenciarCiclos';
 import Pautas from './pages/Pautas';
 import PlanoSeparacao from './pages/PlanoSeparacao';
 import DadosColheita from './pages/DadosColheita';
+import Area5 from './pages/Area5';
 
 const AuthenticatedApp = () => {
   const { isLoadingAuth, isLoadingPublicSettings, authError, navigateToLogin } = useAuth();
@@ -52,12 +52,13 @@ const AuthenticatedApp = () => {
         <Route path="/colheita" element={<Colheita />} />
         <Route path="/descarte" element={<Descarte />} />
         <Route path="/previsao" element={<PrevisaoColheita />} />
-        <Route path="/produtividade" element={<Produtividade />} />
+        <Route path="/produtividade" element={<Navigate to="/dados-colheita" replace />} />
         <Route path="/historico" element={<Historico />} />
         <Route path="/ciclos" element={<GerenciarCiclos />} />
         <Route path="/pautas" element={<Pautas />} />
         <Route path="/plano-separacao" element={<PlanoSeparacao />} />
         <Route path="/dados-colheita" element={<DadosColheita />} />
+        <Route path="/area-5" element={<Area5 />} />
         <Route path="*" element={<PageNotFound />} />
       </Route>
     </Routes>

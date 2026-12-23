@@ -1,349 +1,153 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import moment from "moment";
-import { BarChart3, Download, RefreshCw, AlertTriangle, Scissors, Trash2, Ruler, CheckCircle2, CalendarDays, Leaf, ArrowUpDown, ChevronUp, ChevronDown } from "lucide-react";
+import { BarChart3, Download, RefreshCw, AlertTriangle, Scissors, Trash2, Ruler, CalendarDays } from "lucide-react";
 import { BarChart, Bar, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis, LineChart, Line, Legend } from "recharts";
 import { toast } from "sonner";
-import { colheitasAPI, descartesAPI, plantiosAPI } from "@/api/supabaseClient";
+import { colheitasAPI, descartesAPI, plantiosAPI, obterStatusLeitura } from "@/api/supabaseClient";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { AREA_M2_POR_CANTEIRO, construirAnaliseColheita, construirCiclosPrimeiraColheita, formatarNumero, formatarPercentual, isCrisantemo, nomeCanonicamenteNormalizado } from "@/lib/dadosColheita";
+import { CULTURAS_COLHEITA, AREA_M2_POR_CANTEIRO, construirAnaliseColheita, construirCiclosPrimeiraColheita, formatarNumero, formatarPercentual, classificarCultura, nomeCanonicamenteNormalizado, nomeCultura, origemRegistro } from "@/lib/dadosColheita";
+import { LOCAIS_AREA5, getHastesColheita } from "@/lib/colheitaHastes";
 import { exportarDadosColheitaExcel } from "@/lib/exportarDadosColheitaExcel";
+import { construirProdutividadePorPe } from "@/lib/produtividadePorPe";
 
-const tooltipStyle = {
-  contentStyle: { background: "hsl(var(--card))", border: "1px solid hsl(var(--border))", borderRadius: 8 },
-  labelStyle: { fontWeight: 700 },
-};
-
-function Indicador({ icon: Icon, titulo, valor, detalhe, cor = "text-primary", fundo = "bg-primary/10" }) {
-  return (
-    <Card>
-      <CardContent className="p-4">
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{titulo}</p>
-            <p className="mt-1 text-2xl font-bold tracking-tight">{valor}</p>
-            <p className="mt-1 text-xs text-muted-foreground">{detalhe}</p>
-          </div>
-          <div className={`rounded-xl p-2.5 ${fundo}`}><Icon className={`h-5 w-5 ${cor}`} /></div>
-        </div>
-      </CardContent>
-    </Card>
-  );
+const n = (v, casas = 0) => v == null ? "—" : formatarNumero(v, typeof casas === "number" ? casas : 0);
+const pct = formatarPercentual;
+function Indicador({ icon: Icon, titulo, valor, detalhe }) {
+  return <Card><CardContent className="p-4"><div className="flex items-start justify-between gap-3"><div><p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{titulo}</p><p className="mt-1 text-2xl font-bold">{valor}</p><p className="mt-1 text-xs text-muted-foreground">{detalhe}</p></div><Icon className="h-5 w-5 shrink-0 text-primary" /></div></CardContent></Card>;
 }
-
-function LinhaTabela({ children, className = "" }) {
-  return <tr className={`border-b transition-colors hover:bg-muted/30 ${className}`}>{children}</tr>;
+function Filtro({ titulo, valor, onChange, opcoes }) {
+  return <div><p className="mb-1 text-xs font-medium text-muted-foreground">{titulo}</p><Select value={valor} onValueChange={onChange}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{opcoes.map(([value, label]) => <SelectItem key={value} value={String(value)}>{label}</SelectItem>)}</SelectContent></Select></div>;
 }
-
-function formatarCiclo(dias) {
-  const valor = Number(dias || 0);
-  const semanas = Math.floor(valor / 7);
-  const restantes = Number((valor - semanas * 7).toFixed(1));
-  if (restantes === 0) return `${semanas} sem.`;
-  return `${semanas} sem. e ${String(restantes).replace(".", ",")} dias`;
+function Tabela({ titulo, detalhe, colunas, linhas, vazio = "Nenhum registro para estes filtros." }) {
+  const [ordem, setOrdem] = useState({ campo: null, asc: true });
+  const [pagina, setPagina] = useState(0);
+  useEffect(() => setPagina(0), [linhas]);
+  const ordenadas = useMemo(() => [...linhas].sort((a, b) => {
+    if (!ordem.campo) return 0;
+    const x = a[ordem.campo], y = b[ordem.campo];
+    if (x == null) return y == null ? 0 : 1;
+    if (y == null) return -1;
+    return (typeof x === "number" ? x - y : String(x).localeCompare(String(y), "pt-BR")) * (ordem.asc ? 1 : -1);
+  }), [linhas, ordem]);
+  const paginas = Math.max(1, Math.ceil(linhas.length / 50));
+  return <Card><CardHeader><CardTitle className="text-base">{titulo}</CardTitle>{detalhe && <p className="text-xs text-muted-foreground">{detalhe}</p>}</CardHeader><CardContent><div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="border-b text-xs text-muted-foreground">{colunas.map((c) => <th key={c.key} className={`whitespace-nowrap px-3 py-3 ${c.numeric ? "text-right" : "text-left"}`}><button type="button" onClick={() => { setPagina(0); setOrdem({ campo: c.key, asc: ordem.campo === c.key ? !ordem.asc : true }); }}>{c.label}{ordem.campo === c.key ? ordem.asc ? " ↑" : " ↓" : " ↕"}</button></th>)}</tr></thead><tbody>{ordenadas.slice(pagina * 50, (pagina + 1) * 50).map((linha, i) => <tr key={linha.id || linha.chave || i} className="border-b hover:bg-muted/30">{colunas.map((c) => <td key={c.key} className={`px-3 py-3 ${c.numeric ? "text-right tabular-nums" : "text-left"}`}>{c.format ? c.format(linha[c.key], linha) : linha[c.key] ?? "—"}</td>)}</tr>)}{!linhas.length && <tr><td colSpan={colunas.length} className="py-10 text-center text-muted-foreground">{vazio}</td></tr>}</tbody></table></div>{linhas.length > 50 && <div className="mt-3 flex items-center justify-between text-xs"><span>{n(linhas.length)} linhas · página {pagina + 1} de {paginas} · Excel exporta todas</span><div className="space-x-3"><button disabled={!pagina} onClick={() => setPagina(pagina - 1)}>Anterior</button><button disabled={pagina >= paginas - 1} onClick={() => setPagina(pagina + 1)}>Próxima</button></div></div>}</CardContent></Card>;
 }
-
-function CabecalhoOrdenavel({ campo, children, alinhamento = "text-left", ordenacao, onOrdenar }) {
-  const ativo = ordenacao.campo === campo;
-  const Icone = ativo ? (ordenacao.direcao === "asc" ? ChevronUp : ChevronDown) : ArrowUpDown;
-  const titulo = ativo
-    ? `${children}: ${ordenacao.direcao === "asc" ? "menor para maior" : "maior para menor"}. Clique para inverter.`
-    : `Ordenar por ${String(children).toLowerCase()}`;
-
-  return (
-    <th scope="col" aria-sort={ativo ? (ordenacao.direcao === "asc" ? "ascending" : "descending") : "none"} className={`px-2 py-3 ${alinhamento}`}>
-      <button type="button" onClick={() => onOrdenar(campo)} title={titulo} className={`inline-flex items-center gap-1.5 rounded px-1 py-0.5 transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${alinhamento === "text-right" ? "ml-auto" : ""}`}>
-        <span>{children}</span><Icone className={`h-3.5 w-3.5 ${ativo ? "text-primary" : "text-muted-foreground/70"}`} />
-      </button>
-    </th>
-  );
+const volumeCols = [
+  { key: "hastes_colhidas", label: "Hastes colhidas", numeric: true, format: n },
+  { key: "hastes_descartadas", label: "Descartadas", numeric: true, format: n },
+  { key: "plantado", label: "Plantado associado", numeric: true, format: n },
+  { key: "colhido_plantado_pct", label: "Colhido / plantado", numeric: true, format: pct },
+  { key: "produtividade_m2", label: "Hastes/m² (cris.)", numeric: true, format: (v) => n(v, 2) },
+  { key: "descarte_pct", label: "Taxa de descarte", numeric: true, format: pct },
+];
+function GraficoVolume({ dados, eixo, titulo }) {
+  return <Card><CardHeader><CardTitle className="text-base">{titulo}</CardTitle></CardHeader><CardContent><ResponsiveContainer width="100%" height={300}><LineChart data={dados}><CartesianGrid strokeDasharray="3 3" /><XAxis dataKey={eixo} tick={{ fontSize: 11 }} /><YAxis tick={{ fontSize: 11 }} /><Tooltip formatter={(v, nome) => [n(v), nome]} /><Legend /><Line type="monotone" dataKey="hastes_colhidas" name="Hastes colhidas" stroke="#15803d" strokeWidth={3} /><Line type="monotone" dataKey="hastes_descartadas" name="Hastes descartadas" stroke="#dc2626" strokeWidth={2} /></LineChart></ResponsiveContainer></CardContent></Card>;
 }
-
-export default function DadosColheita() {
-  const anoAtual = moment().year();
-  const [ano, setAno] = useState(String(anoAtual));
-  const [semanasSelecionadas, setSemanasSelecionadas] = useState([]);
-  const [estufa, setEstufa] = useState("all");
-  const [variedade, setVariedade] = useState("all");
-  const [colheitas, setColheitas] = useState([]);
-  const [descartes, setDescartes] = useState([]);
-  const [plantios, setPlantios] = useState([]);
-  const [carregando, setCarregando] = useState(true);
-  const [atualizando, setAtualizando] = useState(false);
-  const [erro, setErro] = useState("");
-  const [exportando, setExportando] = useState(false);
-  const [ordenacaoVariedades, setOrdenacaoVariedades] = useState({ campo: "variedade", direcao: "asc" });
-
-  const carregar = async (mostrarToast = false) => {
-    setAtualizando(true);
-    setErro("");
-    try {
-      const [dadosColheita, dadosDescarte, dadosPlantio] = await Promise.all([
-        colheitasAPI.listByAno(Number(ano)),
-        descartesAPI.listByAno(Number(ano)),
-        plantiosAPI.list(2000),
-      ]);
-      setColheitas(Array.isArray(dadosColheita) ? dadosColheita : []);
-      setDescartes(Array.isArray(dadosDescarte) ? dadosDescarte : []);
-      setPlantios(Array.isArray(dadosPlantio) ? dadosPlantio : []);
-      if (mostrarToast) toast.success("Dados de colheita atualizados");
-    } catch (e) {
-      console.error("Dados de colheita:", e);
-      setErro("Não foi possível carregar os dados agora. Verifique a conexão e tente novamente.");
-      if (mostrarToast) toast.error("Falha ao atualizar dados de colheita");
-    } finally {
-      setCarregando(false);
-      setAtualizando(false);
-    }
-  };
-
-  useEffect(() => { carregar(); }, [ano]);
-
-  const variedades = useMemo(() => {
-    const nomes = new Set();
-    [...colheitas, ...descartes].forEach((registro) => {
-      if (registro?.variedade && isCrisantemo(registro.variedade)) {
-        nomes.add(nomeCanonicamenteNormalizado(registro.variedade));
-      }
-    });
-    return [...nomes].sort((a, b) => a.localeCompare(b, "pt-BR"));
-  }, [colheitas, descartes]);
-
-  const semanasDisponiveis = useMemo(() => {
-    const valores = new Set();
-    [...colheitas, ...descartes].forEach((registro) => {
-      const data = registro.data_colheita || registro.data_descarte;
-      if (data && moment(data, "YYYY-MM-DD", true).isValid()) valores.add(moment(data).isoWeek());
-    });
-    return [...valores].sort((a, b) => a - b);
-  }, [colheitas, descartes]);
-
-  const filtros = useMemo(() => ({ ano: Number(ano), semana: semanasSelecionadas, estufa, variedade }), [ano, semanasSelecionadas, estufa, variedade]);
-  const analise = useMemo(() => construirAnaliseColheita(colheitas, descartes, filtros, plantios), [colheitas, descartes, filtros, plantios]);
-  const ciclosPrimeiraColheita = useMemo(() => construirCiclosPrimeiraColheita(plantios, colheitas, filtros), [plantios, colheitas, filtros]);
-  const porVariedadeOrdenada = useMemo(() => {
-    const { campo, direcao } = ordenacaoVariedades;
-    const multiplicador = direcao === "asc" ? 1 : -1;
-    return [...analise.porVariedade].sort((a, b) => {
-      if (campo === "variedade") return a.variedade.localeCompare(b.variedade, "pt-BR", { sensitivity: "base" }) * multiplicador;
-      const diferenca = (Number(a[campo]) || 0) - (Number(b[campo]) || 0);
-      return diferenca === 0 ? a.variedade.localeCompare(b.variedade, "pt-BR", { sensitivity: "base" }) : diferenca * multiplicador;
-    });
-  }, [analise.porVariedade, ordenacaoVariedades]);
-
-  const alterarOrdenacaoVariedades = (campo) => {
-    setOrdenacaoVariedades((atual) => {
-      if (atual.campo === campo) return { campo, direcao: atual.direcao === "asc" ? "desc" : "asc" };
-      return { campo, direcao: campo === "variedade" ? "asc" : "desc" };
-    });
-  };
-
-  const semanasDoAno = useMemo(() => {
-    const inicio = moment(`${ano}-01-04`).startOf("isoWeek");
-    const fim = moment(`${ano}-12-28`).endOf("isoWeek");
-    const total = fim.isoWeek();
-    return Array.from({ length: total }, (_, index) => index + 1);
-  }, [ano]);
-
-  const alternarSemana = (valor) => {
-    setSemanasSelecionadas((atuais) => (
-      atuais.includes(valor)
-        ? atuais.filter((semanaAtual) => semanaAtual !== valor)
-        : [...atuais, valor].sort((a, b) => a - b)
-    ));
-  };
-
-  const textoSemanas = semanasSelecionadas.length === 0
-    ? "Todas as semanas"
-    : semanasSelecionadas.length === 1
-      ? `Semana ${semanasSelecionadas[0]}`
-      : `${semanasSelecionadas.length} semanas selecionadas`;
-
-  const exportar = async () => {
-    if (!analise.resumo.registros_colheita && !analise.resumo.registros_descarte) {
-      toast.warning("Não há dados de crisântemos para exportar com esses filtros.");
-      return;
-    }
-    setExportando(true);
-    try {
-      await exportarDadosColheitaExcel({ ...analise, ciclosPrimeiraColheita });
-      toast.success("Planilha Excel gerada com sucesso");
-    } catch (e) {
-      console.error("Exportação Excel:", e);
-      toast.error("Não foi possível gerar a planilha. Tente novamente.");
-    } finally {
-      setExportando(false);
-    }
-  };
-
-  const resumo = analise.resumo;
-  const topVariedades = [...analise.porVariedade]
-    .sort((a, b) => b.produtividade_m2 - a.produtividade_m2)
-    .slice(0, 12)
-    .map((linha) => ({
-    ...linha,
-    nomeCurto: linha.variedade.length > 18 ? `${linha.variedade.slice(0, 18)}…` : linha.variedade,
-    }));
-  const porMesGrafico = analise.porMes.map((linha) => ({ ...linha, mes: linha.mes.charAt(0).toUpperCase() + linha.mes.slice(1) }));
-  const porDiaGrafico = analise.porDiaSemana.map((linha) => ({ ...linha, curto: linha.nome.slice(0, 3) }));
-  const dadosExcluidos = analise.validacoes.colheitas_nao_classificadas.length + analise.validacoes.descartes_nao_classificados.length;
-
-  return (
-    <div className="mx-auto max-w-7xl space-y-6 p-4 md:p-6 lg:p-8">
-      <div className="flex flex-col justify-between gap-4 md:flex-row md:items-start">
-        <div>
-          <div className="flex items-center gap-3">
-            <div className="rounded-xl bg-primary/10 p-3"><BarChart3 className="h-7 w-7 text-primary" /></div>
-            <div>
-              <h1 className="text-2xl font-bold tracking-tight">Dados de Colheita</h1>
-              <p className="text-sm text-muted-foreground">Análise profissional de crisântemos, produtividade e descarte em hastes</p>
-            </div>
-          </div>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <button onClick={() => carregar(true)} disabled={atualizando} className="inline-flex h-10 items-center gap-2 rounded-lg border bg-background px-3 text-sm font-medium transition-colors hover:bg-muted disabled:opacity-60">
-            <RefreshCw className={`h-4 w-4 ${atualizando ? "animate-spin" : ""}`} /> Atualizar dados
-          </button>
-          <button onClick={exportar} disabled={exportando || carregando} className="inline-flex h-10 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-semibold text-primary-foreground shadow-sm transition-opacity hover:opacity-90 disabled:opacity-60">
-            <Download className="h-4 w-4" /> {exportando ? "Gerando Excel..." : "Exportar Excel"}
-          </button>
-        </div>
+function ProdutividadePorPe({ analise }) {
+  const data = (valor) => moment(valor, "YYYY-MM-DD", true).format("DD/MM/YYYY");
+  return <Card className="border-primary/20"><CardContent className="p-4">
+    <details>
+      <summary className="cursor-pointer rounded-md text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
+        <span className="font-semibold">Produtividade por pé — Estufa 2</span>
+        <span className="mt-1 block text-xs text-muted-foreground">SEMANA ATUAL · {analise.semana_referencia} · {data(analise.periodo_inicio)} a {data(analise.periodo_fim)} · não é o total mensal/anual do filtro</span>
+        <span className="mt-2 grid gap-2 sm:grid-cols-2">{analise.porCultura.map((item) => <span key={item.cultura} className="rounded-md bg-muted/40 px-3 py-2"><span className="font-medium">{item.nome}{item.parcial ? " · base parcial" : " · base confirmada"}</span><span className="ml-2 tabular-nums">{item.produtividade_pe == null ? "Não disponível" : `${n(item.produtividade_pe, 2)} hastes/pé na semana`}</span></span>)}</span>
+        <span className="mt-2 block text-xs text-muted-foreground">{analise.disponivel ? `Base atual confirmada em ${data(analise.data_base)}. Limonium parcial: vãos B24/B25 replantados, quantidade não informada. Expandir para critérios e base por vão.` : `Motivo: ${analise.motivo} Base atual confirmada em ${data(analise.data_base)} permanece consultável ao expandir, sem aplicação retroativa.`}</span>
+      </summary>
+      <div className="mt-4 space-y-3 border-t pt-3 text-sm">
+        {!analise.disponivel && <p role="status" className="rounded-md border border-amber-300 bg-amber-50 p-3 text-amber-900">Produtividade indisponível: {analise.motivo} A base atual permanece consultável; não é aplicada ao histórico.</p>}
+        <p className="text-xs text-muted-foreground">Somente a semana atual, Estufa 2, Statice e Limonium, mesmo com todas as estufas selecionadas. Outras estufas não compõem esta taxa nem sua cobertura; seus volumes permanecem nas tabelas e indicadores do relatório. Hastes/pé usa as hastes dos vãos com quantidade confirmada, não as hastes totais quando a base é parcial. Não há cálculo por variedade, por ciclo, por local da Área 5 nem aplicação retroativa desta base a meses ou anos inteiros.</p>
+        <div className="grid gap-3 sm:grid-cols-2">{analise.porCultura.map((item) => <div key={item.cultura} className="rounded-md border p-3"><p className="font-medium">{item.nome} · lado {item.lado}{item.parcial ? " · parcial" : ""}</p><p className="mt-1 text-xs text-muted-foreground">{n(item.pes_confirmados)} pés atuais confirmados · {n(item.vaos_confirmados)} vãos com quantidade · {n(item.vaos_pendentes)} sem quantidade</p><p className="mt-1 text-xs text-muted-foreground">Semana atual: {n(item.hastes_com_base)} hastes com base · {n(item.hastes_sem_base)} sem base · {n(item.hastes_totais)} no total · cobertura {pct(item.cobertura_pct)}</p></div>)}</div>
+        <div className="overflow-x-auto"><table className="w-full text-xs"><caption className="mb-2 text-left font-medium">Base atual por vão · {n(analise.porVao.length)} locais · quantidade não informada não significa zero</caption><thead><tr className="border-b text-muted-foreground"><th scope="col" className="px-2 py-2 text-left">Cultura</th><th scope="col" className="px-2 py-2 text-left">Estufa / lado / vão</th><th scope="col" className="px-2 py-2 text-right">Pés atuais</th><th scope="col" className="px-2 py-2 text-left">Variedade de referência da base</th><th scope="col" className="px-2 py-2 text-right">Hastes na semana atual</th><th scope="col" className="px-2 py-2 text-right">Hastes/pé na semana</th><th scope="col" className="px-2 py-2 text-left">Situação</th></tr></thead><tbody>{analise.porVao.map((item) => <tr key={`${item.cultura}-${item.estufa}-${item.lado}-${item.vao}`} className="border-b"><td className="px-2 py-2">{item.nome}</td><td className="whitespace-nowrap px-2 py-2">E{item.estufa} · {item.lado} · V{item.vao}</td><td className="px-2 py-2 text-right tabular-nums">{item.quantidade == null ? "Não informada" : n(item.quantidade)}</td><td className="px-2 py-2">{item.variedade_referencia || "—"}</td><td className="px-2 py-2 text-right tabular-nums">{n(item.hastes_colhidas)}</td><td className="px-2 py-2 text-right tabular-nums">{n(item.produtividade_pe, 2)}</td><td className="px-2 py-2">{item.situacao}</td></tr>)}</tbody></table></div>
       </div>
-
-      <Card className="border-primary/20 bg-primary/[0.03]">
-        <CardContent className="grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4">
-          <div>
-            <p className="mb-1 text-xs font-medium text-muted-foreground">Ano</p>
-            <Select value={ano} onValueChange={(valor) => { setAno(valor); setSemanasSelecionadas([]); }}>
-              <SelectTrigger><SelectValue /></SelectTrigger>
-              <SelectContent>
-                {[anoAtual, anoAtual - 1, anoAtual - 2].map((valor) => <SelectItem key={valor} value={String(valor)}>{valor}</SelectItem>)}
-              </SelectContent>
-            </Select>
-          </div>
-          <div>
-            <p className="mb-1 text-xs font-medium text-muted-foreground">Semana</p>
-            <details className="relative">
-              <summary className="flex h-10 cursor-pointer list-none items-center justify-between rounded-md border bg-background px-3 text-sm shadow-sm [&::-webkit-details-marker]:hidden">
-                <span className={semanasSelecionadas.length ? "font-medium text-foreground" : "text-muted-foreground"}>{textoSemanas}</span>
-                <ChevronDown className="h-4 w-4 text-muted-foreground" />
-              </summary>
-              <div className="absolute z-30 mt-1 max-h-72 w-full overflow-y-auto rounded-md border bg-popover p-2 shadow-lg">
-                <label className="flex cursor-pointer items-center gap-2 rounded px-2 py-2 text-sm hover:bg-muted">
-                  <input type="checkbox" checked={semanasSelecionadas.length === 0} onChange={() => setSemanasSelecionadas([])} />
-                  Todas as semanas
-                </label>
-                {semanasDoAno.map((valor) => (
-                  <label key={valor} className={`flex items-center gap-2 rounded px-2 py-2 text-sm ${semanasDisponiveis.includes(valor) ? "cursor-pointer hover:bg-muted" : "cursor-not-allowed opacity-40"}`}>
-                    <input type="checkbox" checked={semanasSelecionadas.includes(valor)} disabled={!semanasDisponiveis.includes(valor)} onChange={() => alternarSemana(valor)} />
-                    Semana {valor}
-                  </label>
-                ))}
-              </div>
-            </details>
-          </div>
-          <div>
-            <p className="mb-1 text-xs font-medium text-muted-foreground">Estufa</p>
-            <Select value={estufa} onValueChange={setEstufa}>
-              <SelectTrigger><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">Todas as estufas</SelectItem>
-                {[1, 2, 3, 4].map((valor) => <SelectItem key={valor} value={String(valor)}>Estufa {valor}</SelectItem>)}
-              </SelectContent>
-            </Select>
-          </div>
-          <div>
-            <p className="mb-1 text-xs font-medium text-muted-foreground">Variedade</p>
-            <Select value={variedade} onValueChange={setVariedade}>
-              <SelectTrigger><SelectValue placeholder="Todas" /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">Todas as variedades</SelectItem>
-                {variedades.map((nome) => <SelectItem key={nome} value={nome}>{nome}</SelectItem>)}
-              </SelectContent>
-            </Select>
-          </div>
-        </CardContent>
-      </Card>
-
-      {erro && (
-        <Card className="border-destructive/40 bg-destructive/5"><CardContent className="flex items-center gap-3 p-4 text-sm text-destructive"><AlertTriangle className="h-5 w-5" />{erro}</CardContent></Card>
-      )}
-
-      {carregando ? (
-        <div className="flex h-64 items-center justify-center"><div className="h-9 w-9 animate-spin rounded-full border-4 border-primary/20 border-t-primary" /></div>
-      ) : (
-        <>
-          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            <Indicador icon={Scissors} titulo="Hastes colhidas" valor={formatarNumero(resumo.hastes_colhidas)} detalhe={`${formatarNumero(resumo.cestos)} cestos · ${formatarNumero(resumo.registros_colheita)} lançamentos`} />
-            <Indicador icon={Trash2} titulo="Hastes descartadas" valor={formatarNumero(resumo.hastes_descartadas)} detalhe={`${formatarPercentual(resumo.descarte_pct)} de perda sobre o processado`} cor="text-destructive" fundo="bg-destructive/10" />
-            <Indicador icon={Ruler} titulo="Produtividade" valor={`${formatarNumero(resumo.produtividade_m2, 1)} h/m²`} detalhe={`${formatarNumero(resumo.area_m2, 2)} m² de área efetiva`} cor="text-amber-700" fundo="bg-amber-100" />
-            <Indicador icon={CheckCircle2} titulo="Aproveitamento" valor={formatarPercentual(resumo.aproveitamento_pct)} detalhe="Colhidas ÷ (colhidas + descartadas)" cor="text-emerald-700" fundo="bg-emerald-100" />
-          </div>
-
-          {dadosExcluidos > 0 && (
-            <Card className="border-amber-300 bg-amber-50"><CardContent className="flex flex-col gap-2 p-4 text-sm text-amber-900 sm:flex-row sm:items-center sm:justify-between"><div className="flex items-center gap-2"><AlertTriangle className="h-5 w-5" /><span><strong>{dadosExcluidos} registro(s)</strong> ficaram fora deste relatório porque o relatório analisa somente crisântemos. Isso pode incluir flores fixas, girassol ou nomes ainda não cadastrados.</span></div><span className="text-xs">Veja a aba “Validações” do Excel para identificar cada variedade.</span></CardContent></Card>
-          )}
-
-          <Tabs defaultValue="variedades" className="space-y-5">
-            <TabsList className="h-auto flex-wrap justify-start gap-1 bg-muted p-1">
-              <TabsTrigger value="variedades">Produtividade por variedade</TabsTrigger>
-              <TabsTrigger value="mensal">Comparativo mensal</TabsTrigger>
-              <TabsTrigger value="dias">Colheita por dia</TabsTrigger>
-              <TabsTrigger value="ciclos">Ciclo até 1ª colheita</TabsTrigger>
-              <TabsTrigger value="criterios">Critérios e validações</TabsTrigger>
-            </TabsList>
-
-            <TabsContent value="variedades" className="space-y-5">
-              <div className="grid gap-5 xl:grid-cols-5">
-                <Card className="xl:col-span-2"><CardHeader><CardTitle className="text-base">Top variedades — hastes/m²</CardTitle></CardHeader><CardContent className="h-80">
-                  {topVariedades.length ? <ResponsiveContainer width="100%" height="100%"><BarChart data={[...topVariedades].sort((a, b) => a.produtividade_m2 - b.produtividade_m2)} layout="vertical" margin={{ left: 18, right: 10 }}><CartesianGrid strokeDasharray="3 3" /><XAxis type="number" tick={{ fontSize: 10 }} /><YAxis dataKey="nomeCurto" type="category" width={115} tick={{ fontSize: 10 }} /><Tooltip {...tooltipStyle} formatter={(valor) => [`${formatarNumero(valor, 2)} hastes/m²`, "Produtividade"]} /><Bar dataKey="produtividade_m2" fill="hsl(var(--primary))" radius={[0, 4, 4, 0]} /></BarChart></ResponsiveContainer> : <p className="flex h-full items-center justify-center text-sm text-muted-foreground">Sem dados no período</p>}
-                </CardContent></Card>
-                <Card className="xl:col-span-3"><CardHeader><CardTitle className="text-base">Leitura do relatório</CardTitle></CardHeader><CardContent className="space-y-3 text-sm text-muted-foreground"><p>O ranking considera somente <strong className="text-foreground">crisântemos</strong> e unifica nomes equivalentes de variedade para não duplicar o resultado.</p><p>Área efetiva é calculada por canteiro único com colheita no período: <strong className="text-foreground">{AREA_M2_POR_CANTEIRO.toLocaleString("pt-BR")} m² por canteiro</strong>.</p><p>O descarte é lido em <strong className="text-foreground">hastes</strong>, separado da colheita, e entra na taxa de aproveitamento.</p><p className="rounded-lg bg-muted p-3 text-xs">Para auditoria, o Excel inclui as abas de bases brutas e de validações junto com todos os cálculos consolidados.</p></CardContent></Card>
-              </div>
-
-              <Card><CardHeader><CardTitle className="text-base">Produtividade / variedade</CardTitle><p className="text-xs font-normal text-muted-foreground">A área considera cada ciclo real de plantio; um novo plantio no mesmo canteiro entra novamente no cálculo. Clique no título de uma coluna para ordenar.</p></CardHeader><CardContent className="overflow-x-auto"><table className="w-full min-w-[1000px] text-sm"><thead><tr className="border-b text-xs uppercase tracking-wide text-muted-foreground"><CabecalhoOrdenavel campo="variedade" ordenacao={ordenacaoVariedades} onOrdenar={alterarOrdenacaoVariedades}>Variedade</CabecalhoOrdenavel><CabecalhoOrdenavel campo="ciclos" alinhamento="text-right" ordenacao={ordenacaoVariedades} onOrdenar={alterarOrdenacaoVariedades}>Ciclos</CabecalhoOrdenavel><CabecalhoOrdenavel campo="hastes_colhidas" alinhamento="text-right" ordenacao={ordenacaoVariedades} onOrdenar={alterarOrdenacaoVariedades}>Hastes colhidas</CabecalhoOrdenavel><CabecalhoOrdenavel campo="hastes_descartadas" alinhamento="text-right" ordenacao={ordenacaoVariedades} onOrdenar={alterarOrdenacaoVariedades}>Descartadas</CabecalhoOrdenavel><CabecalhoOrdenavel campo="cestos" alinhamento="text-right" ordenacao={ordenacaoVariedades} onOrdenar={alterarOrdenacaoVariedades}>Cestos</CabecalhoOrdenavel><CabecalhoOrdenavel campo="canteiros" alinhamento="text-right" ordenacao={ordenacaoVariedades} onOrdenar={alterarOrdenacaoVariedades}>Canteiros</CabecalhoOrdenavel><CabecalhoOrdenavel campo="area_m2" alinhamento="text-right" ordenacao={ordenacaoVariedades} onOrdenar={alterarOrdenacaoVariedades}>Área (m²)</CabecalhoOrdenavel><CabecalhoOrdenavel campo="produtividade_m2" alinhamento="text-right" ordenacao={ordenacaoVariedades} onOrdenar={alterarOrdenacaoVariedades}>Hastes/m²</CabecalhoOrdenavel><CabecalhoOrdenavel campo="aproveitamento_pct" alinhamento="text-right" ordenacao={ordenacaoVariedades} onOrdenar={alterarOrdenacaoVariedades}>Aproveitamento</CabecalhoOrdenavel></tr></thead><tbody>{porVariedadeOrdenada.map((linha) => <LinhaTabela key={linha.variedade}><td className="px-2 py-3 font-medium">{linha.variedade}</td><td className="px-2 py-3 text-right">{formatarNumero(linha.ciclos)}</td><td className="px-2 py-3 text-right font-semibold text-primary">{formatarNumero(linha.hastes_colhidas)}</td><td className="px-2 py-3 text-right text-destructive">{formatarNumero(linha.hastes_descartadas)}</td><td className="px-2 py-3 text-right">{formatarNumero(linha.cestos)}</td><td className="px-2 py-3 text-right">{formatarNumero(linha.canteiros)}</td><td className="px-2 py-3 text-right">{formatarNumero(linha.area_m2, 2)}</td><td className="px-2 py-3 text-right font-semibold">{formatarNumero(linha.produtividade_m2, 2)}</td><td className="px-2 py-3 text-right">{formatarPercentual(linha.aproveitamento_pct)}</td></LinhaTabela>)}{!porVariedadeOrdenada.length && <tr><td colSpan={9} className="py-10 text-center text-muted-foreground">Nenhum registro de crisântemo foi encontrado para este filtro.</td></tr>}</tbody></table></CardContent></Card>
-            </TabsContent>
-
-            <TabsContent value="mensal" className="space-y-5">
-              <Card><CardHeader><CardTitle className="text-base flex items-center gap-2"><CalendarDays className="h-4 w-4 text-primary" />Comparativo mensal {variedade !== "all" ? `— ${variedade}` : "— todas as variedades"}</CardTitle></CardHeader><CardContent className="h-80"><ResponsiveContainer width="100%" height="100%"><LineChart data={porMesGrafico} margin={{ left: 6, right: 12 }}><CartesianGrid strokeDasharray="3 3" /><XAxis dataKey="mes" /><YAxis tick={{ fontSize: 11 }} /><Tooltip {...tooltipStyle} formatter={(valor, nome) => [formatarNumero(valor, nome === "Aproveitamento" ? 1 : 0), nome]} /><Legend /><Line type="monotone" dataKey="hastes_colhidas" name="Hastes colhidas" stroke="hsl(var(--primary))" strokeWidth={3} dot={{ r: 3 }} /><Line type="monotone" dataKey="hastes_descartadas" name="Hastes descartadas" stroke="hsl(var(--destructive))" strokeWidth={2} dot={{ r: 3 }} /></LineChart></ResponsiveContainer></CardContent></Card>
-              <Card><CardHeader><CardTitle className="text-base">Detalhamento mensal</CardTitle></CardHeader><CardContent className="overflow-x-auto"><table className="w-full min-w-[800px] text-sm"><thead><tr className="border-b text-xs uppercase tracking-wide text-muted-foreground"><th className="px-2 py-3 text-left">Mês</th><th className="px-2 py-3 text-right">Hastes</th><th className="px-2 py-3 text-right">Descartadas</th><th className="px-2 py-3 text-right">Cestos</th><th className="px-2 py-3 text-right">Hastes/m²</th><th className="px-2 py-3 text-right">Aproveitamento</th><th className="px-2 py-3 text-right">% do ano</th></tr></thead><tbody>{analise.porMes.map((linha) => <LinhaTabela key={linha.mes_numero}><td className="px-2 py-3 font-medium capitalize">{linha.mes}</td><td className="px-2 py-3 text-right text-primary font-semibold">{formatarNumero(linha.hastes_colhidas)}</td><td className="px-2 py-3 text-right text-destructive">{formatarNumero(linha.hastes_descartadas)}</td><td className="px-2 py-3 text-right">{formatarNumero(linha.cestos)}</td><td className="px-2 py-3 text-right">{formatarNumero(linha.produtividade_m2, 2)}</td><td className="px-2 py-3 text-right">{formatarPercentual(linha.aproveitamento_pct)}</td><td className="px-2 py-3 text-right">{formatarPercentual(linha.participacao_anual_pct)}</td></LinhaTabela>)}</tbody></table></CardContent></Card>
-            </TabsContent>
-
-            <TabsContent value="dias" className="space-y-5">
-              {semanasSelecionadas.length === 0 ? (
-                <Card className="border-amber-300 bg-amber-50">
-                  <CardContent className="flex flex-col items-start gap-4 p-6 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="flex gap-3">
-                      <CalendarDays className="mt-0.5 h-6 w-6 text-amber-700" />
-                      <div>
-                        <h3 className="font-semibold text-amber-950">Escolha uma ou mais semanas para analisar os dias</h3>
-                        <p className="mt-1 max-w-2xl text-sm text-amber-900">Esta análise agrupa os dias das semanas selecionadas. Os totais só aparecem depois de escolher pelo menos uma semana no filtro acima.</p>
-                      </div>
-                    </div>
-                    <button onClick={() => setSemanasSelecionadas([moment().isoWeek()])} className="shrink-0 rounded-lg bg-amber-700 px-4 py-2 text-sm font-semibold text-white hover:bg-amber-800">Ver semana atual</button>
-                  </CardContent>
-                </Card>
-              ) : (
-                <>
-                  <Card className="border-primary/20 bg-primary/[0.03]"><CardContent className="flex items-center gap-3 p-4 text-sm text-muted-foreground"><CalendarDays className="h-5 w-5 text-primary" /><span><strong className="text-foreground">{textoSemanas}/{ano}:</strong> comparação dos dias dentro das semanas selecionadas.</span></CardContent></Card>
-                  <Card><CardHeader><CardTitle className="text-base">Colheita por dia da semana</CardTitle></CardHeader><CardContent className="h-80"><ResponsiveContainer width="100%" height="100%"><BarChart data={porDiaGrafico}><CartesianGrid strokeDasharray="3 3" /><XAxis dataKey="curto" /><YAxis tick={{ fontSize: 11 }} /><Tooltip {...tooltipStyle} formatter={(valor, nome) => [formatarNumero(valor), String(nome).toLowerCase().includes("haste") ? "Hastes colhidas" : "Cestos"]} /><Legend /><Bar dataKey="hastes_colhidas" name="Hastes colhidas" fill="hsl(var(--primary))" radius={[4, 4, 0, 0]} /><Bar dataKey="cestos" name="Cestos" fill="hsl(42 80% 55%)" radius={[4, 4, 0, 0]} /></BarChart></ResponsiveContainer></CardContent></Card>
-                  <Card><CardHeader><CardTitle className="text-base">Resumo por dia — {textoSemanas}</CardTitle></CardHeader><CardContent className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="border-b text-xs uppercase tracking-wide text-muted-foreground"><th className="px-2 py-3 text-left">Dia</th><th className="px-2 py-3 text-right">Hastes colhidas</th><th className="px-2 py-3 text-right">Cestos</th><th className="px-2 py-3 text-right">Lançamentos</th></tr></thead><tbody>{analise.porDiaSemana.map((linha) => <LinhaTabela key={linha.numero}><td className="px-2 py-3 font-medium">{linha.nome}</td><td className="px-2 py-3 text-right font-semibold text-primary">{formatarNumero(linha.hastes_colhidas)}</td><td className="px-2 py-3 text-right">{formatarNumero(linha.cestos)}</td><td className="px-2 py-3 text-right">{formatarNumero(linha.registros)}</td></LinhaTabela>)}</tbody></table></CardContent></Card>
-                </>
-              )}
-            </TabsContent>
-
-            <TabsContent value="ciclos" className="space-y-5">
-              <Card className="border-primary/20 bg-primary/[0.03]"><CardContent className="flex items-start gap-3 p-4 text-sm text-muted-foreground"><CalendarDays className="mt-0.5 h-5 w-5 shrink-0 text-primary" /><span>O ciclo é calculado desde o plantio até a <strong className="text-foreground">primeira colheita</strong> do mesmo canteiro e variedade. Os filtros de ano, semana, estufa e variedade acima também se aplicam a esta lista.</span></CardContent></Card>
-              <Card><CardHeader><CardTitle className="text-base">Ciclo médio por variedade</CardTitle><p className="text-xs font-normal text-muted-foreground">Somente ciclos com plantio e primeira colheita associados com segurança entram na média.</p></CardHeader><CardContent className="overflow-x-auto"><table className="w-full min-w-[760px] text-sm"><thead><tr className="border-b text-xs uppercase tracking-wide text-muted-foreground"><th className="px-2 py-3 text-left">Variedade</th><th className="px-2 py-3 text-right">Ciclos</th><th className="px-2 py-3 text-right">Média (dias)</th><th className="px-2 py-3 text-right">Média (semanas)</th><th className="px-2 py-3 text-right">Menor</th><th className="px-2 py-3 text-right">Maior</th></tr></thead><tbody>{ciclosPrimeiraColheita.porVariedade.map((linha) => <LinhaTabela key={linha.variedade}><td className="px-2 py-3 font-medium">{linha.variedade}</td><td className="px-2 py-3 text-right">{formatarNumero(linha.ciclos_analisados)}</td><td className="px-2 py-3 text-right font-semibold text-primary">{formatarNumero(linha.media_dias, 1)} dias</td><td className="px-2 py-3 text-right">{formatarCiclo(linha.media_dias)}</td><td className="px-2 py-3 text-right">{formatarNumero(linha.menor_ciclo)} dias</td><td className="px-2 py-3 text-right">{formatarNumero(linha.maior_ciclo)} dias</td></LinhaTabela>)}{!ciclosPrimeiraColheita.porVariedade.length && <tr><td colSpan={6} className="py-10 text-center text-muted-foreground">Nenhum ciclo com primeira colheita foi encontrado para estes filtros.</td></tr>}</tbody></table></CardContent></Card>
-            </TabsContent>
-
-            <TabsContent value="criterios" className="space-y-5">
-              <Card><CardHeader><CardTitle className="text-base flex items-center gap-2"><Leaf className="h-4 w-4 text-primary" />Critérios de cálculo e controle</CardTitle></CardHeader><CardContent className="overflow-x-auto"><table className="w-full min-w-[700px] text-sm"><thead><tr className="border-b text-xs uppercase tracking-wide text-muted-foreground"><th className="px-2 py-3 text-left">Controle</th><th className="px-2 py-3 text-left">Regra aplicada</th></tr></thead><tbody><LinhaTabela><td className="px-2 py-3 font-medium">Escopo</td><td className="px-2 py-3">Somente variedades da lista oficial de crisântemos. Statice, Limonium e Girassol são excluídos.</td></LinhaTabela><LinhaTabela><td className="px-2 py-3 font-medium">Nomes de variedade</td><td className="px-2 py-3">Aliases como Cal.Pink, Desb. e Sobert Vanilla são consolidados no nome oficial antes dos cálculos.</td></LinhaTabela><LinhaTabela><td className="px-2 py-3 font-medium">Hastes</td><td className="px-2 py-3">Usa hastes gravadas e, em registros antigos, aplica a conversão segura por cesto para evitar valores zerados.</td></LinhaTabela><LinhaTabela><td className="px-2 py-3 font-medium">Área</td><td className="px-2 py-3">Cada canteiro único com colheita no período corresponde a {AREA_M2_POR_CANTEIRO.toLocaleString("pt-BR")} m².</td></LinhaTabela><LinhaTabela><td className="px-2 py-3 font-medium">Descarte</td><td className="px-2 py-3">Quantidade de descarte é tratada como hastes descartadas. Taxa = descartadas ÷ (colhidas + descartadas).</td></LinhaTabela><LinhaTabela><td className="px-2 py-3 font-medium">Volume de dados</td><td className="px-2 py-3">Busca os registros do ano com paginação para evitar corte por limite de 1.000 ou 2.000 linhas.</td></LinhaTabela></tbody></table></CardContent></Card>
-            </TabsContent>
-          </Tabs>
-        </>
-      )}
-    </div>
-  );
+    </details>
+  </CardContent></Card>;
+}
+export default function DadosColheita() {
+  const [ano, setAno] = useState(String(moment().year()));
+  const [textoAno, setTextoAno] = useState(String(moment().year()));
+  const [semanas, setSemanas] = useState([]);
+  const [mes, setMes] = useState("all");
+  const [estufa, setEstufa] = useState("all");
+  const [local, setLocal] = useState("all");
+  const [cultura, setCultura] = useState("all");
+  const [variedade, setVariedade] = useState("all");
+  const [ciclo, setCiclo] = useState("all");
+  const [dados, setDados] = useState({ colheitas: [], descartes: [], plantios: [] });
+  const [carregando, setCarregando] = useState(true);
+  const [erro, setErro] = useState("");
+  const [cache, setCache] = useState(false);
+  const [exportando, setExportando] = useState(false);
+  const [ranking, setRanking] = useState("colhido_plantado_pct");
+  const pedido = useRef(0);
+  const carregar = async () => {
+    const id = ++pedido.current;
+    setCarregando(true); setErro("");
+    try {
+      // O histórico anterior identifica a primeira colheita real, mesmo quando o
+      // relatório consulta outro ano. Os filtros são aplicados no motor.
+      const [colheitas, descartes, plantios] = await Promise.all([colheitasAPI.listAll(), descartesAPI.listAll(), plantiosAPI.listAll()]);
+      if (id !== pedido.current) return;
+      setDados({ colheitas, descartes, plantios });
+      setCache(["cache_colheitas_completo_todos", "cache_descartes_completo_todos", "cache_plantios_completo_todos"].some((chave) => obterStatusLeitura(chave)?.origem === "cache"));
+    } catch (e) { if (id === pedido.current) setErro(e.message || "Não foi possível carregar a base completa. Tente novamente com conexão."); }
+    finally { if (id === pedido.current) setCarregando(false); }
+  };
+  useEffect(() => { carregar(); return () => { pedido.current += 1; }; }, []);
+  const filtros = useMemo(() => ({ ano: Number(ano), semana: semanas, mes, estufa, local, variedade, cultura, ciclo }), [ano, semanas, mes, estufa, local, variedade, cultura, ciclo]);
+  const analise = useMemo(() => construirAnaliseColheita(dados.colheitas, dados.descartes, filtros, dados.plantios), [dados, filtros]);
+  const dataReferencia = moment().format("YYYY-MM-DD");
+  const analisePorPe = useMemo(() => construirProdutividadePorPe(dados.colheitas, { dataReferencia, filtros }), [dados.colheitas, dataReferencia, filtros]);
+  const ciclosMedia = useMemo(() => construirCiclosPrimeiraColheita(dados.plantios, dados.colheitas, filtros), [dados, filtros]);
+  const variedades = useMemo(() => [...new Set([...dados.colheitas, ...dados.descartes].filter((r) => (cultura === "all" || classificarCultura(r) === cultura) && (estufa === "all" || Number(r.estufa) === Number(estufa))).map((r) => nomeCanonicamenteNormalizado(r.variedade)).filter(Boolean))].sort((a, b) => a.localeCompare(b, "pt-BR")), [dados, cultura, estufa]);
+  const semanasDisponiveis = useMemo(() => [...new Set([...dados.colheitas, ...dados.descartes].map((r) => moment(r.data_colheita || r.data_descarte, "YYYY-MM-DD", true)).filter((d) => d.isValid() && d.year() === Number(ano)).map((d) => d.isoWeek()))].sort((a, b) => a - b), [dados, ano]);
+  const resumo = analise.resumo;
+  const mediaDias = ciclosMedia.ciclos.length ? ciclosMedia.ciclos.reduce((s, c) => s + c.dias, 0) / ciclosMedia.ciclos.length : null;
+  const top = [...analise.porVariedade].filter((r) => r[ranking] != null).sort((a, b) => b[ranking] - a[ranking]).slice(0, 12).map((r) => ({ ...r, nomeCurto: r.variedade.length > 20 ? `${r.variedade.slice(0, 20)}…` : r.variedade }));
+  const naoClassificados = analise.validacoes.colheitas_nao_classificadas.length + analise.validacoes.descartes_nao_classificados.length;
+  const basesColheitas = useMemo(() => analise.bases.colheitas.map((r) => ({ ...r, cultura: classificarCultura(r), origem: origemRegistro(r), hastes_calculadas: getHastesColheita(r) })), [analise]);
+  const exportar = async () => {
+    if (erro || carregando) return;
+    if (!resumo.registros_colheita && !resumo.registros_descarte && !naoClassificados && !analisePorPe.porVao.length) { toast.warning("Sem dados para exportar neste filtro."); return; }
+    setExportando(true);
+    try { await exportarDadosColheitaExcel({ ...analise, ciclosPrimeiraColheita: ciclosMedia, analisePorPe }); toast.success("Excel completo gerado"); }
+    catch (e) { console.error(e); toast.error("Não foi possível gerar o Excel."); }
+    finally { setExportando(false); }
+  };
+  const limpar = () => { setSemanas([]); setMes("all"); setEstufa("all"); setLocal("all"); setCultura("all"); setVariedade("all"); setCiclo("all"); };
+  return <div className="mx-auto max-w-7xl space-y-6 p-4 md:p-6 lg:p-8">
+    <div className="flex flex-col justify-between gap-4 md:flex-row"><div><h1 className="flex items-center gap-3 text-2xl font-bold"><BarChart3 className="h-7 w-7 text-primary" />Colheita e Produtividade</h1><p className="mt-1 text-sm text-muted-foreground">Todas as culturas, produção semanal e mensal, ciclos e origens em uma única área.</p></div><div className="flex gap-2"><button onClick={carregar} disabled={carregando} className="flex h-10 items-center gap-2 rounded-lg border px-3 text-sm disabled:opacity-50"><RefreshCw className={`h-4 w-4 ${carregando ? "animate-spin" : ""}`} />Atualizar dados</button><button onClick={exportar} disabled={carregando || exportando || !!erro} className="flex h-10 items-center gap-2 rounded-lg bg-primary px-3 text-sm font-semibold text-primary-foreground disabled:opacity-50"><Download className="h-4 w-4" />{exportando ? "Gerando..." : "Exportar Excel"}</button></div></div>
+    <Card className="border-primary/20"><CardContent className="grid gap-3 p-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div><p className="mb-1 text-xs font-medium text-muted-foreground">Ano</p><input aria-label="Ano do relatório" type="number" min="2000" max="2100" value={textoAno} onChange={(e) => { const v = e.target.value; setTextoAno(v); if (/^\d{4}$/.test(v) && Number(v) >= 2000 && Number(v) <= 2100) { setAno(v); setSemanas([]); setCiclo("all"); } }} onBlur={() => setTextoAno(ano)} onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} className="h-10 w-full rounded-md border bg-background px-3 text-sm" /></div>
+      <div><p className="mb-1 text-xs font-medium text-muted-foreground">Semanas (seleção múltipla)</p><details className="relative"><summary className="flex h-10 cursor-pointer items-center rounded-md border px-3 text-sm">{semanas.length ? `Semanas ${semanas.join(", ")}` : "Todas as semanas"}</summary><div className="absolute z-30 mt-1 max-h-64 w-full overflow-auto rounded-md border bg-popover p-2 shadow-lg"><button className="mb-2 px-2 text-xs text-primary" onClick={() => { setSemanas([]); setCiclo("all"); }}>Limpar seleção</button>{semanasDisponiveis.map((s) => <label key={s} className="flex cursor-pointer items-center gap-2 rounded px-2 py-2 text-sm hover:bg-muted"><input type="checkbox" checked={semanas.includes(s)} onChange={() => { setSemanas((prev) => prev.includes(s) ? prev.filter((v) => v !== s) : [...prev, s].sort((a, b) => a - b)); setCiclo("all"); }} />Semana {s}</label>)}</div></details></div>
+      <Filtro titulo="Mês" valor={mes} onChange={(v) => { setMes(v); setCiclo("all"); }} opcoes={[["all", "Todos os meses"], ...Array.from({ length: 12 }, (_, i) => [String(i + 1), moment().month(i).locale("pt-br").format("MMMM")])]} />
+      <Filtro titulo="Cultura" valor={cultura} onChange={(v) => { setCultura(v); setVariedade("all"); setCiclo("all"); }} opcoes={[["all", "Todas as culturas"], ...CULTURAS_COLHEITA.map((r) => [r.value, r.label])]} />
+      <Filtro titulo="Estufa / área" valor={estufa} onChange={(v) => { setEstufa(v); setLocal("all"); setVariedade("all"); setCiclo("all"); }} opcoes={[["all", "Todas as origens"], ...[1, 2, 3, 4].map((v) => [String(v), `Estufa ${v}`]), ["5", "Área 5"]]} />
+      <Filtro titulo="Local da Área 5" valor={local} onChange={(v) => { setLocal(v); if (v !== "all") setEstufa("5"); setCiclo("all"); }} opcoes={[["all", "Todos os locais"], ...LOCAIS_AREA5.map((v) => [v, v]), ["Local não informado", "Local não informado"]]} />
+      <Filtro titulo="Variedade" valor={variedade} onChange={(v) => { setVariedade(v); setCiclo("all"); }} opcoes={[["all", "Todas as variedades"], ...variedades.map((v) => [v, v])]} />
+      <Filtro titulo="Ciclo de plantio (Crisântemo / Girassol)" valor={ciclo} onChange={setCiclo} opcoes={[["all", "Todos os ciclos"], ...analise.ciclosDisponiveis.map((c) => [c.id, `E${c.estufa} ${c.lado} V${c.vao} C${c.canteiro} · ${moment(c.data_plantio).format("DD/MM/YY")} · ${c.variedade}`])]} />
+      <button onClick={limpar} className="text-left text-xs font-medium text-primary">Limpar filtros</button>
+    </CardContent></Card>
+    {erro && <div role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive">{erro} Os dados anteriores não serão tratados como dados deste filtro.</div>}
+    {cache && !erro && <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">Consulta usando a última base completa salva neste dispositivo. Conecte-se e atualize para incluir novos lançamentos.</div>}
+    {carregando ? <div className="flex h-48 items-center justify-center text-sm text-muted-foreground">Carregando a base completa...</div> : !erro && <>
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4"><Indicador icon={Scissors} titulo="Hastes colhidas" valor={n(resumo.hastes_colhidas)} detalhe={`${n(resumo.registros_colheita)} lançamentos · ${n(resumo.cestos)} cestos`} /><Indicador icon={Trash2} titulo="Taxa de descarte" valor={pct(resumo.descarte_pct)} detalhe={`${n(resumo.hastes_descartadas)} hastes · descartadas ÷ processadas`} /><Indicador icon={Ruler} titulo="Produtividade — Crisântemo" valor={resumo.produtividade_m2 == null ? "Não disponível" : `${n(resumo.produtividade_m2, 2)} h/m²`} detalhe="Somente hastes e área de ciclos associados" /><Indicador icon={CalendarDays} titulo="Ciclo médio até 1ª colheita" valor={mediaDias == null ? "Não disponível" : `${n(mediaDias / 7, 1)} sem.`} detalhe={`${mediaDias == null ? "Sem ciclo associado" : `${n(mediaDias, 1)} dias · ${n(ciclosMedia.ciclos.length)} ciclos`}`} /></div>
+      <ProdutividadePorPe analise={analisePorPe} />
+      <div className="rounded-lg border bg-muted/30 p-4 text-sm text-muted-foreground">Statice e Limonium: produção contínua em hastes; base atual de pés da Estufa 2 confirmada em 23/12/2026, parcial para Limonium e válida somente para a semana atual, sem cálculo por variedade. Área 5: volume por origem; m² aguarda cadastro. Colhido/plantado usa somente plantios associados às colheitas, não o total histórico da fazenda.</div>
+      {(naoClassificados > 0 || analise.validacoes.colheitas_sem_plantio.length > 0) && <div className="flex gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900"><AlertTriangle className="h-5 w-5 shrink-0" /><span>{n(naoClassificados)} registros sem cultura reconhecida e {n(analise.validacoes.colheitas_sem_plantio.length)} colheitas sem plantio associado. Os volumes conhecidos permanecem; esses registros não recebem produtividade inventada. Detalhes no Excel.</span></div>}
+      <Tabs defaultValue="variedades" className="space-y-5"><TabsList className="h-auto flex-wrap justify-start gap-1"><TabsTrigger value="variedades">Por variedade</TabsTrigger><TabsTrigger value="semanal">Semanal</TabsTrigger><TabsTrigger value="mensal">Mensal</TabsTrigger><TabsTrigger value="origens">Origens / Área 5</TabsTrigger><TabsTrigger value="dias">Por dia</TabsTrigger><TabsTrigger value="ciclos">Ciclos</TabsTrigger><TabsTrigger value="bases">Base de colheitas</TabsTrigger><TabsTrigger value="criterios">Critérios</TabsTrigger></TabsList>
+        <TabsContent value="variedades" className="space-y-5"><Card><CardHeader><div className="flex flex-col justify-between gap-3 sm:flex-row"><CardTitle className="text-base">Comparativo de variedades</CardTitle><div className="sm:w-64"><Filtro titulo="Medida do ranking" valor={ranking} onChange={setRanking} opcoes={[["colhido_plantado_pct", "Colhido / plantado (%)"], ["hastes_colhidas", "Volume em hastes"], ["produtividade_m2", "Hastes/m² — Crisântemo"]]} /></div></div></CardHeader><CardContent>{top.length ? <ResponsiveContainer width="100%" height={330}><BarChart data={top} layout="vertical" margin={{ left: 15 }}><CartesianGrid strokeDasharray="3 3" /><XAxis type="number" /><YAxis type="category" dataKey="nomeCurto" width={130} tick={{ fontSize: 11 }} /><Tooltip formatter={(v) => ranking === "colhido_plantado_pct" ? pct(v) : n(v, ranking === "produtividade_m2" ? 2 : 0)} /><Bar dataKey={ranking} fill="#15803d" radius={[0, 4, 4, 0]} /></BarChart></ResponsiveContainer> : <p className="py-8 text-center text-sm text-muted-foreground">Sem dados associados para esta medida. Selecione volume em hastes para ver a produção disponível.</p>}</CardContent></Card>
+          <Tabela titulo="Produção e produtividade por variedade" detalhe="Clique nos cabeçalhos para ordenar. Área é rateada pela participação registrada no plantio do canteiro; cada novo ciclo volta a compor a área analisada." linhas={analise.porVariedade} colunas={[{ key: "variedade", label: "Variedade" }, { key: "cultura", label: "Cultura", format: nomeCultura }, { key: "semanas", label: "Semanas com colheita", numeric: true, format: n }, { key: "ciclos", label: "Ciclos associados", numeric: true, format: n }, ...volumeCols, { key: "produtividade_pe", label: "Hastes/pé", numeric: true, format: (v) => n(v, 2) }, { key: "aproveitamento_pct", label: "Aproveitamento", numeric: true, format: pct }]} />
+        </TabsContent>
+        <TabsContent value="semanal" className="space-y-5"><GraficoVolume dados={analise.porSemana} eixo="semana" titulo="Produção semanal em hastes" /><Tabela titulo="Detalhamento semanal" detalhe="Ano-semana ISO. Os filtros por cultura, variedade e origem se aplicam ao gráfico e à tabela." linhas={analise.porSemana} colunas={[{ key: "semana", label: "Ano-semana" }, ...volumeCols]} /></TabsContent>
+        <TabsContent value="mensal" className="space-y-5"><GraficoVolume dados={analise.porMes} eixo="mes" titulo="Produção mensal em hastes" /><Tabela titulo="Detalhamento mensal" linhas={analise.porMes} colunas={[{ key: "mes", label: "Mês" }, ...volumeCols, { key: "participacao_anual_pct", label: "Participação no filtro", numeric: true, format: pct }]} /></TabsContent>
+        <TabsContent value="origens"><Tabela titulo="Produção por local de colheita" detalhe="A mesma variedade permanece separada por origem. Girassol da Área 5 soma à cultura Girassol, sem perder a identificação da Área 5." linhas={analise.porOrigem} colunas={[{ key: "origem", label: "Origem" }, { key: "variedade", label: "Variedade" }, { key: "cultura", label: "Cultura", format: nomeCultura }, ...volumeCols]} /></TabsContent>
+        <TabsContent value="dias"><Tabela titulo="Colheita por dia da semana" detalhe={semanas.length ? `Semanas ${semanas.join(", ")}` : "Agrupa todos os dias do período filtrado; escolha semanas para comparar uma semana específica."} linhas={analise.porDiaSemana} colunas={[{ key: "nome", label: "Dia" }, { key: "hastes_colhidas", label: "Hastes", numeric: true, format: n }, { key: "registros", label: "Lançamentos", numeric: true, format: n }]} /></TabsContent>
+        <TabsContent value="ciclos" className="space-y-5"><Tabela titulo="Ciclo médio por variedade" detalhe="Crisântemo e Girassol. Statice e Limonium são contínuos e não recebem este ciclo." linhas={ciclosMedia.porVariedade} colunas={[{ key: "variedade", label: "Variedade" }, { key: "ciclos_analisados", label: "Ciclos", numeric: true, format: n }, { key: "media_dias", label: "Média em dias", numeric: true, format: (v) => n(v, 1) }, { key: "media_semanas", label: "Média em semanas", numeric: true, format: (v) => n(v, 2) }, { key: "menor_ciclo", label: "Menor (dias)", numeric: true, format: n }, { key: "maior_ciclo", label: "Maior (dias)", numeric: true, format: n }]} /><Tabela titulo="Ciclos individuais" linhas={ciclosMedia.ciclos} colunas={[{ key: "variedade", label: "Variedade" }, { key: "estufa", label: "Estufa" }, { key: "lado", label: "Lado" }, { key: "vao", label: "Vão" }, { key: "canteiro", label: "Canteiro" }, { key: "data_plantio", label: "Plantio" }, { key: "data_primeira_colheita", label: "Primeira colheita" }, { key: "dias", label: "Dias", numeric: true, format: n }]} /></TabsContent>
+        <TabsContent value="bases"><Tabela titulo="Base de colheitas do filtro" detalhe="Leitura somente. O Excel preserva IDs, dados originais, campos legados e todas as linhas." linhas={basesColheitas} colunas={[{ key: "data_colheita", label: "Data" }, { key: "origem", label: "Origem" }, { key: "variedade", label: "Variedade original" }, { key: "lado", label: "Lado / local" }, { key: "vao", label: "Vão" }, { key: "canteiro", label: "Canteiro" }, { key: "destino", label: "Destino" }, { key: "hastes_calculadas", label: "Hastes utilizadas", numeric: true, format: n }, { key: "id", label: "ID original" }]} /></TabsContent>
+        <TabsContent value="criterios"><Card><CardHeader><CardTitle className="text-base">Critérios e limitações</CardTitle></CardHeader><CardContent className="space-y-3 text-sm text-muted-foreground"><p>Colheitas e descartes são lidos com todas as páginas, sem cortar o relatório nas primeiras 1.000 linhas. O cache offline só substitui a consulta quando existe uma base completa anteriormente salva.</p><p>Os aliases são normalizados para cálculo sem alterar os nomes originais do histórico. Girassol é uma cultura independente da estufa onde foi colhido.</p><p>Um plantio é agrupado por local e data. O próximo plantio no mesmo canteiro, mesmo de outra variedade, encerra a associação anterior. A primeira colheita deve ocorrer nesse intervalo.</p><p>Hastes/m²: somente Crisântemo com plantio associado. A área base de {n(AREA_M2_POR_CANTEIRO, 2)} m² é rateada pela proporção de mudas das variedades registradas naquele plantio; sem quantidades válidas não se calcula área. Não é medição física de ocupação parcial.</p><p>Colhido/plantado: hastes associadas ÷ quantidade dos ciclos de plantio associados. É rendimento parcial do período, não uma promessa de rendimento final do ciclo. Cada ciclo conta uma única vez, mesmo com várias colheitas.</p><p>Aproveitamento e taxa de descarte usam hastes colhidas + descartadas. Sem movimento, o percentual é exibido como “—”. Não confundir descarte sobre processado com descarte de mudas plantadas.</p><p>A base atual de pés de Statice/Limonium da Estufa 2 foi confirmada em 23/12/2026. Statice A13–A30 está plantado com quantidades confirmadas; Limonium B24/B25 foi replantado, mas segue sem quantidade informada, tornando a base parcial. Hastes/pé considera somente a semana atual e os vãos com quantidade confirmada; não é retroativo, não representa o total mensal/anual e não é calculado por variedade. Filtros incompatíveis tornam as taxas indisponíveis, mantendo a consulta da base atual. Os m² da Área 5 ainda aguardam cadastro confirmado.</p></CardContent></Card></TabsContent>
+      </Tabs>
+    </>}
+  </div>;
 }

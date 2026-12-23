@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { plantiosAPI, canteirosAPI } from "@/api/supabaseClient";
+import { useEffect, useRef, useState } from "react";
+import { supabase, plantiosAPI, canteirosAPI } from "@/api/supabaseClient";
 import { ClipboardList, Info, Plus, Trash2, AlertCircle, AlertTriangle, CheckCircle2, RotateCcw, ArrowRightLeft, X } from "lucide-react";
 import { printCroquiFromPlantios } from "@/components/CroquiPrint";
 import { Button } from "@/components/ui/button";
@@ -10,12 +10,14 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { toast } from "sonner";
 import moment from "moment";
 import { getVaosArray } from "@/lib/estufasConfig";
-
-function getWeekNumber(date) {
-  return moment(date).isoWeek();
-}
+import {
+  canteiroExigeFechamento, lerRegistrosPlantioConfiaveis, selecionarUltimoCroqui,
+  semanaAnoPlantio, registrosDoCroqui, planejarNovoPlantio, planejarEdicaoCroqui,
+  prepararFechamentoCanteiro, validarLotePlantio,
+} from "@/lib/regrasPlantio";
 
 const EMPTY_VARIEDADE = { variedade: "", quantidade: "" };
+const temOcupacao = (canteiro) => Number(canteiro.total_mudas) > 0 || (canteiro.variedades || []).some(v => v.quantidade == null || Number(v.quantidade) > 0);
 
 function emptyLado() {
   return {
@@ -130,10 +132,10 @@ function CanteiroBlock({ canteiro, variedades, onChange, ocupado, bloqueado }) {
 }
 
 // Bloco de um vão (Lado A + Lado B)
-function VaoBlock({ vaoData, index, vaosArray, canteirosOcupados, estufa, onUpdate, onRemove }) {
+function VaoBlock({ vaoData, vaosArray, canteirosOcupados, onUpdate, onRemove }) {
   const { vaoNum, data, ladoA, ladoB } = vaoData;
 
-  const temCicloAtivo = vaoNum && canteirosOcupados.some(c => c.vao === vaoNum);
+  const temCicloAtivo = vaoNum && canteirosOcupados.some(c => Number(c.vao) === Number(vaoNum) && canteiroExigeFechamento(c));
 
   function updateLadoCanteiro(lado, cantIdx, variedades) {
     const ladoKey = lado === "A" ? "ladoA" : "ladoB";
@@ -146,7 +148,7 @@ function VaoBlock({ vaoData, index, vaosArray, canteirosOcupados, estufa, onUpda
 
   function isCanteiroOcupado(lado, cantNum) {
     return canteirosOcupados.some(
-      c => c.vao === vaoNum && c.lado === lado && c.numero === cantNum
+      c => Number(c.vao) === Number(vaoNum) && c.lado === lado && Number(c.numero) === cantNum
     );
   }
 
@@ -198,7 +200,7 @@ function VaoBlock({ vaoData, index, vaosArray, canteirosOcupados, estufa, onUpda
               variedades={vars}
               onChange={(v) => updateLadoCanteiro("B", idx, v)}
               ocupado={isCanteiroOcupado("B", idx + 1)}
-              bloqueado={isCanteiroOcupado("B", idx + 1)}
+              bloqueado={Boolean(temCicloAtivo)}
             />
           ))}
         </div>
@@ -222,7 +224,7 @@ function VaoBlock({ vaoData, index, vaosArray, canteirosOcupados, estufa, onUpda
               variedades={vars}
               onChange={(v) => updateLadoCanteiro("A", idx, v)}
               ocupado={isCanteiroOcupado("A", idx + 1)}
-              bloqueado={isCanteiroOcupado("A", idx + 1)}
+              bloqueado={Boolean(temCicloAtivo)}
             />
           ))}
         </div>
@@ -232,11 +234,11 @@ function VaoBlock({ vaoData, index, vaosArray, canteirosOcupados, estufa, onUpda
 }
 
 // Dialog de conflito de ciclo ativo
-function ConflitoCicloDialog({ open, conflitos, onFecharCanteiro, onFecharVao, onCancelar }) {
+function ConflitoCicloDialog({ open, conflitos, onFecharCanteiro, onFecharVao, onCancelar, busy }) {
   const vaosUnicos = [...new Set(conflitos.map(c => c.vao))];
 
   return (
-    <Dialog open={open} onOpenChange={(o) => { if (!o) onCancelar(); }}>
+    <Dialog open={open} onOpenChange={(o) => { if (!o && !busy) onCancelar(); }}>
       <DialogContent className="sm:max-w-lg" onInteractOutside={(e) => e.preventDefault()}>
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-red-700">
@@ -246,7 +248,7 @@ function ConflitoCicloDialog({ open, conflitos, onFecharCanteiro, onFecharVao, o
         </DialogHeader>
         <div className="space-y-4 py-2">
           <p className="text-sm text-muted-foreground">
-            Os canteiros abaixo têm ciclos ativos. Para registrar o novo plantio, você precisa fechar esses ciclos primeiro.
+            Qualquer ciclo ativo de Crisântemo/Girassol bloqueia o vão inteiro, nos lados A e B. Feche esses ciclos antes do novo plantio. Flores contínuas serão preservadas.
           </p>
 
           <div className="space-y-3 max-h-64 overflow-y-auto">
@@ -263,6 +265,7 @@ function ConflitoCicloDialog({ open, conflitos, onFecharCanteiro, onFecharVao, o
                 <Button
                   size="sm"
                   variant="outline"
+                  disabled={busy}
                   onClick={() => onFecharCanteiro(c)}
                   className="text-red-700 border-red-300 hover:bg-red-100 text-xs ml-2 shrink-0"
                 >
@@ -274,17 +277,18 @@ function ConflitoCicloDialog({ open, conflitos, onFecharCanteiro, onFecharVao, o
 
           {vaosUnicos.length > 0 && (
             <div className="border-t border-border pt-3 space-y-2">
-              <p className="text-xs font-semibold text-muted-foreground uppercase">Fechar vão inteiro:</p>
+              <p className="text-xs font-semibold text-muted-foreground uppercase">Fechar somente os ciclos ativos do vão:</p>
               <div className="flex flex-wrap gap-2">
                 {vaosUnicos.map(vao => (
                   <Button
                     key={vao}
                     size="sm"
                     variant="outline"
+                    disabled={busy}
                     onClick={() => onFecharVao(vao)}
                     className="text-orange-700 border-orange-300 hover:bg-orange-50 text-xs"
                   >
-                    Fechar Vão {vao} inteiro
+                    Fechar ciclos do Vão {vao}
                   </Button>
                 ))}
               </div>
@@ -292,7 +296,7 @@ function ConflitoCicloDialog({ open, conflitos, onFecharCanteiro, onFecharVao, o
           )}
 
           <div className="flex justify-end gap-2 pt-2">
-            <Button variant="outline" onClick={onCancelar} className="gap-1.5">
+            <Button variant="outline" disabled={busy} onClick={onCancelar} className="gap-1.5">
               <X className="w-4 h-4" /> Cancelar
             </Button>
           </div>
@@ -315,34 +319,59 @@ export default function PlantioEstufaDialog({ open, onClose, onSaved, initialPla
   const [estufaOriginal, setEstufaOriginal] = useState(null);
 
   const modoEdicao = originalPlantios.length > 0;
+  const operacaoEmCurso = useRef(false);
 
-  function montarVaos(plantiosSelecionados) {
-    const dataRef = plantiosSelecionados[0]?.data_plantio || moment().format("YYYY-MM-DD");
+  function montarVaos(plantiosSelecionados, preservarIds = false) {
     const porVao = {};
     for (const p of plantiosSelecionados) {
-      if (!porVao[p.vao]) porVao[p.vao] = { ladoA: {}, ladoB: {} };
+      if (!porVao[p.vao]) porVao[p.vao] = { ladoA: {}, ladoB: {}, datas: [] };
+      const grupo = porVao[p.vao];
+      grupo.datas.push(p.data_plantio);
       const ladoKey = p.lado === "A" ? "ladoA" : "ladoB";
-      const cantIdx = (p.canteiro || 1) - 1;
-      if (!porVao[p.vao][ladoKey][cantIdx]) porVao[p.vao][ladoKey][cantIdx] = [];
-      porVao[p.vao][ladoKey][cantIdx].push({ variedade: p.variedade || "", quantidade: String(p.quantidade || "") });
+      const cantIdx = Number(p.canteiro) - 1;
+      if (cantIdx < 0 || cantIdx > 3) throw new Error("Croqui com canteiro inválido; revise o cadastro.");
+      if (!grupo[ladoKey][cantIdx]) grupo[ladoKey][cantIdx] = [];
+      grupo[ladoKey][cantIdx].push({ variedade: p.variedade || "", quantidade: String(p.quantidade || ""),
+        ...(preservarIds ? { plantioId: p.id, dataOriginal: p.data_plantio } : {}),
+      });
     }
     return Object.entries(porVao).map(([vaoNum, lados]) => {
       const montarLado = (ladoData) => ({
-        canteiros: [0, 1, 2, 3].map(i => ladoData[i] && ladoData[i].length > 0 ? ladoData[i] : [{ ...EMPTY_VARIEDADE }]),
+        canteiros: [0, 1, 2, 3].map(i => ladoData[i]?.length ? ladoData[i] : [{ ...EMPTY_VARIEDADE }]),
       });
-      return { vaoNum: parseInt(vaoNum), data: dataRef, ladoA: montarLado(lados.ladoA), ladoB: montarLado(lados.ladoB) };
+      const data = preservarIds ? [...lados.datas].sort().at(-1) : moment().format("YYYY-MM-DD");
+      return { vaoNum: Number(vaoNum), data, ...(preservarIds ? { dataOriginal: data } : {}),
+        ladoA: montarLado(lados.ladoA), ladoB: montarLado(lados.ladoB) };
     }).sort((a, b) => a.vaoNum - b.vaoNum);
   }
 
   useEffect(() => {
     if (!open || !initialPlantios?.length) return;
-    const plantios = Array.isArray(initialPlantios) ? initialPlantios : [];
-    setEstufa(initialEstufa || plantios[0]?.estufa || null);
-    setOriginalPlantios(plantios);
-    setEstufaOriginal(initialEstufa || plantios[0]?.estufa || null);
-    setUltimaDataPlantio(plantios[0]?.data_plantio || null);
-    setVaos(montarVaos(plantios));
-    setStep("edit");
+    let cancelado = false;
+    const numeroEstufa = Number(initialEstufa || initialPlantios[0]?.estufa);
+    setLoadingCroqui(true);
+    // A lista exibida pode estar filtrada ou antiga: recarregar a semana completa para edição.
+    Promise.all([
+      lerRegistrosPlantioConfiaveis(supabase, "plantios", { estufa: numeroEstufa }),
+      lerRegistrosPlantioConfiaveis(supabase, "canteiros", { estufa: numeroEstufa }),
+    ]).then(([todos, cants]) => {
+      if (cancelado) return;
+      const ref = semanaAnoPlantio(initialPlantios[0]);
+      const plantios = todos.filter(p => {
+        const semana = semanaAnoPlantio(p);
+        return semana.ano === ref.ano && semana.semana === ref.semana;
+      });
+      if (!plantios.length) throw new Error("Croqui não encontrado. Atualize a página antes de editar.");
+      setEstufa(numeroEstufa);
+      setOriginalPlantios(plantios);
+      setEstufaOriginal(numeroEstufa);
+      setUltimaDataPlantio(null);
+      setCanteirosOcupados(cants.filter(temOcupacao));
+      setVaos(montarVaos(plantios, true));
+      setStep("edit");
+    }).catch(e => { if (!cancelado) toast.error("Não foi possível abrir a edição: " + e.message); })
+      .finally(() => { if (!cancelado) setLoadingCroqui(false); });
+    return () => { cancelado = true; };
   }, [open, initialPlantios, initialEstufa]);
 
   function reset() {
@@ -358,75 +387,65 @@ export default function PlantioEstufaDialog({ open, onClose, onSaved, initialPla
   }
 
   async function trocarEstufa(novaEstufa) {
-    if (!modoEdicao || novaEstufa === estufa) return;
+    if (!modoEdicao || novaEstufa === estufa || saving || loadingCroqui) return;
+    setLoadingCroqui(true);
     try {
-      const todosCanteiros = await canteirosAPI.list();
-      const ocupados = (Array.isArray(todosCanteiros) ? todosCanteiros : []).filter(
-        (canteiro) => canteiro.estufa === novaEstufa && (canteiro.total_mudas || 0) > 0
-      );
-      if (ocupados.length > 0) {
-        toast.error(`A Estufa ${novaEstufa} possui ${ocupados.length} canteiro(s) ocupado(s). Escolha uma estufa livre.`);
-        return;
-      }
+      const cants = await lerRegistrosPlantioConfiaveis(supabase, "canteiros", { estufa: novaEstufa });
+      const ocupados = cants.filter(temOcupacao);
+      const conflitos = ocupados.filter(c => canteiroExigeFechamento(c) && vaos.some(v => Number(v.vaoNum) === Number(c.vao)));
+      if (conflitos.length) throw new Error(`A Estufa ${novaEstufa} possui ciclos ativos nos vãos do croqui. Feche-os antes de mover.`);
       setEstufa(novaEstufa);
-      setCanteirosOcupados([]);
-      toast.info(`Croqui preparado para a Estufa ${novaEstufa}. Confirme para salvar a troca.`);
+      setCanteirosOcupados(ocupados);
+      toast.info(`Croqui preparado para a Estufa ${novaEstufa}. Os IDs e o histórico serão preservados.`);
     } catch (e) {
       toast.error("Não foi possível verificar a estufa: " + e.message);
+    } finally {
+      setLoadingCroqui(false);
     }
   }
 
   async function handleCarregarCroqui() {
-    if (!estufa) return;
+    if (!estufa || loadingCroqui) return;
     setLoadingCroqui(true);
     try {
-      const [allPlantios, allCanteiros] = await Promise.all([
-        plantiosAPI.list(),
-        canteirosAPI.list(),
+      const [plantios, cants] = await Promise.all([
+        lerRegistrosPlantioConfiaveis(supabase, "plantios", { estufa }),
+        lerRegistrosPlantioConfiaveis(supabase, "canteiros", { estufa }),
       ]);
-
-      const safePlantios = Array.isArray(allPlantios) ? allPlantios : [];
-      const safeCanteiros = Array.isArray(allCanteiros) ? allCanteiros : [];
-
-      // Canteiros ocupados desta estufa
-      const cantOcup = safeCanteiros.filter(c => c.estufa === estufa && (c.total_mudas || 0) > 0);
-      setCanteirosOcupados(cantOcup);
-
-      // Plantios desta estufa
-      const plantiosEstufa = safePlantios.filter(p => p.estufa === estufa);
-
-      if (plantiosEstufa.length === 0) {
-        setVaos([emptyVao()]);
-        setUltimaDataPlantio(null);
-        setStep("edit");
-        toast.info("Nenhum plantio anterior — croqui em branco criado");
-        setLoadingCroqui(false);
-        return;
-      }
-
-      // Semana mais recente
-      const semanaMax = Math.max(...plantiosEstufa.map(p => p.semana || 0));
-      const plantiosUltimos = plantiosEstufa.filter(p => p.semana === semanaMax);
-      const dataRef = plantiosUltimos[0]?.data_plantio || moment().format("YYYY-MM-DD");
-      setUltimaDataPlantio(dataRef);
-
+      const ultimos = selecionarUltimoCroqui(plantios);
+      setCanteirosOcupados(cants.filter(temOcupacao));
       setOriginalPlantios([]);
-      const novosVaos = montarVaos(plantiosUltimos);
-      setVaos(novosVaos.length > 0 ? novosVaos : [emptyVao()]);
+      setEstufaOriginal(null);
+      setUltimaDataPlantio(ultimos.length ? [...ultimos].sort((a, b) => b.data_plantio.localeCompare(a.data_plantio))[0].data_plantio : null);
+      setVaos(ultimos.length ? montarVaos(ultimos) : [emptyVao()]);
       setStep("edit");
-      toast.success(`Template da Semana ${semanaMax}/${moment(dataRef).year()} carregado`);
+      if (ultimos.length) {
+        const ref = semanaAnoPlantio(ultimos[0]);
+        toast.success(`Template da Semana ${ref.semana}/${ref.ano} carregado com a data atual para NOVO plantio`);
+      } else toast.info("Nenhum plantio anterior — croqui em branco criado com a ocupação atual");
     } catch (e) {
-      console.error("carregarCroqui error:", e);
-      toast.error("Erro ao carregar croqui");
+      toast.error("Erro ao carregar croqui: " + e.message);
+    } finally {
+      setLoadingCroqui(false);
     }
-    setLoadingCroqui(false);
   }
 
-  function handleCroquiEmBranco() {
-    setCanteirosOcupados([]);
-    setUltimaDataPlantio(null);
-    setVaos([emptyVao()]);
-    setStep("edit");
+  async function handleCroquiEmBranco() {
+    if (!estufa || loadingCroqui) return;
+    setLoadingCroqui(true);
+    try {
+      const cants = await lerRegistrosPlantioConfiaveis(supabase, "canteiros", { estufa });
+      setCanteirosOcupados(cants.filter(temOcupacao));
+      setOriginalPlantios([]);
+      setEstufaOriginal(null);
+      setUltimaDataPlantio(null);
+      setVaos([emptyVao()]);
+      setStep("edit");
+    } catch (e) {
+      toast.error("Não foi possível abrir croqui em branco: " + e.message);
+    } finally {
+      setLoadingCroqui(false);
+    }
   }
 
   function addVao() {
@@ -441,249 +460,108 @@ export default function PlantioEstufaDialog({ open, onClose, onSaved, initialPla
     setVaos(prev => prev.map((v, i) => i === idx ? vaoData : v));
   }
 
-  // Detecta conflitos: canteiros ocupados que serão sobrescritos
-  function detectarConflitos() {
-    const conflitos = [];
-    for (const vao of vaos) {
-      if (!vao.vaoNum) continue;
-      for (const [ladoLetra] of [["A"], ["B"]]) {
-        for (let cantNum = 1; cantNum <= 4; cantNum++) {
-          const cantOcup = canteirosOcupados.find(
-            c => c.vao === vao.vaoNum && c.lado === ladoLetra && c.numero === cantNum
-          );
-          if (cantOcup) {
-            conflitos.push(cantOcup);
-          }
-        }
-      }
-    }
-    return conflitos;
-  }
-
-  // Fechar um canteiro específico (finalizar ciclo)
-  async function fecharCanteiro(canteiro) {
+  async function fecharCiclos(ids, vaoNum = null) {
+    if (operacaoEmCurso.current) return;
+    operacaoEmCurso.current = true;
+    setSaving(true);
     try {
-      const colheitas = await import("@/api/supabaseClient").then(m => m.colheitasAPI.list());
-      const descartes = await import("@/api/supabaseClient").then(m => m.descartesAPI.list());
-
-      const colheitasCant = Array.isArray(colheitas) ? colheitas.filter(c =>
-        c.estufa === canteiro.estufa && c.lado === canteiro.lado &&
-        c.vao === canteiro.vao && c.canteiro === canteiro.numero
-      ) : [];
-      const descartesCant = Array.isArray(descartes) ? descartes.filter(d =>
-        d.estufa === canteiro.estufa && d.lado === canteiro.lado &&
-        d.vao === canteiro.vao && d.canteiro === canteiro.numero
-      ) : [];
-
-      const totalCestos = colheitasCant.reduce((s, c) => s + (c.cestos || 0), 0);
-      const totalHastes = colheitasCant.reduce((s, c) => s + ((c.hastes ?? c.pressas) || 0), 0);
-      const totalDescartado = descartesCant.reduce((s, d) => s + (d.quantidade || 0), 0);
-
-      const dataPlantio = canteiro.data_plantio_ultimo || canteiro.data_plantio || null;
-
-      await canteirosAPI.update(canteiro.id, {
-        variedades: [],
-        total_mudas: 0,
-        data_finalizacao: moment().format("YYYY-MM-DD"),
-        data_plantio_ultimo: dataPlantio,
-        data_corte_luz_ultimo: dataPlantio ? moment(dataPlantio).add(25, "days").format("YYYY-MM-DD") : null,
-        data_previsao_colheita_ultimo: dataPlantio ? moment(dataPlantio).add(12, "weeks").format("YYYY-MM-DD") : null,
-        total_colhido_cestos: totalCestos,
-        // Compatibilidade com a coluna legada do banco; a UI usa o nome hastes.
-        total_colhido_pressas: totalHastes,
-        total_descartado: totalDescartado,
-        variedades_ultimo_ciclo: canteiro.variedades || [],
-        observacao_finalizacao: "Canteiro encerrado manualmente antes de novo plantio",
+      if (!window.confirm("Fechar os ciclos de Crisântemo/Girassol selecionados?\nFlores contínuas, plantios e colheitas históricos serão preservados.")) return;
+      // Revalidar ocupação e calcular TODOS os fechamentos antes do primeiro update.
+      const [cants, plantios, colheitas, descartes] = await Promise.all([
+        lerRegistrosPlantioConfiaveis(supabase, "canteiros", { estufa }),
+        lerRegistrosPlantioConfiaveis(supabase, "plantios", { estufa }),
+        lerRegistrosPlantioConfiaveis(supabase, "colheitas", { estufa }),
+        lerRegistrosPlantioConfiaveis(supabase, "descartes", { estufa }),
+      ]);
+      const selecionados = vaoNum != null
+        ? cants.filter(c => Number(c.vao) === Number(vaoNum) && canteiroExigeFechamento(c))
+        : ids.map(id => {
+          const atual = cants.find(c => c.id === id);
+          if (!atual) throw new Error("Canteiro não encontrado; atualize o croqui.");
+          return atual;
+        });
+      if (!selecionados.length) throw new Error("Não há ciclos a fechar; atualize o croqui.");
+      const plano = selecionados.map(c => ({ id: c.id, dados: prepararFechamentoCanteiro(c, plantios, colheitas, descartes) }));
+      for (const item of plano) await canteirosAPI.update(item.id, item.dados);
+      const atuais = await lerRegistrosPlantioConfiaveis(supabase, "canteiros", { estufa });
+      const ocupados = atuais.filter(canteiroExigeFechamento);
+      setCanteirosOcupados(atuais.filter(temOcupacao));
+      setConflitosDialog(prev => {
+        const conflitos = ocupados.filter(c => prev.conflitos.some(antigo => Number(antigo.vao) === Number(c.vao)));
+        return { open: conflitos.length > 0, conflitos };
       });
-
-      // Remove dos conflitos
-      setCanteirosOcupados(prev => prev.filter(c => c.id !== canteiro.id));
-      setConflitosDialog(prev => ({
-        ...prev,
-        conflitos: prev.conflitos.filter(c => c.id !== canteiro.id),
-        open: prev.conflitos.filter(c => c.id !== canteiro.id).length > 0,
-      }));
-
-      toast.success(`Canteiro C${canteiro.numero} do Vão ${canteiro.vao} fechado`);
+      toast.success("Ciclos fechados; histórico e flores contínuas preservados");
+      onSaved?.();
     } catch (e) {
-      toast.error("Erro ao fechar canteiro: " + e.message);
+      toast.error("Erro ao fechar ciclo: " + e.message);
+    } finally {
+      operacaoEmCurso.current = false;
+      setSaving(false);
     }
   }
 
-  // Fechar todos os canteiros de um vão
+  async function fecharCanteiro(canteiro) {
+    await fecharCiclos([canteiro.id]);
+  }
+
   async function fecharVao(vaoNum) {
-    const canteirosDoVao = canteirosOcupados.filter(c => c.vao === vaoNum);
-    for (const c of canteirosDoVao) {
-      await fecharCanteiro(c);
-    }
-    toast.success(`Vão ${vaoNum} fechado completamente`);
+    await fecharCiclos([], vaoNum);
   }
 
   async function handleConfirmar() {
-    // Validar campos
-    for (const vao of vaos) {
-      if (!vao.vaoNum) {
-        toast.error("Selecione o número do vão em todos os blocos");
-        return;
-      }
-      for (const ladoKey of ["ladoA", "ladoB"]) {
-        for (let i = 0; i < 4; i++) {
-          const total = vao[ladoKey].canteiros[i].reduce((s, v) => s + (parseInt(v.quantidade) || 0), 0);
-          if (total > 2000) {
-            toast.error(`Canteiro ${i + 1} do Vão ${vao.vaoNum} ultrapassa 2000 mudas`);
-            return;
-          }
-        }
-      }
-    }
-
-    const temVariedade = vaos.some(vao =>
-      ["ladoA", "ladoB"].some(lado =>
-        vao[lado].canteiros.some(cant =>
-          cant.some(v => v.variedade.trim() && parseInt(v.quantidade) > 0)
-        )
-      )
-    );
-    if (!temVariedade) {
-      toast.error("Adicione pelo menos uma variedade com quantidade");
-      return;
-    }
-
-    // *** BLOQUEIO: verificar conflitos de ciclo ativo ***
-    const conflitos = detectarConflitos();
-    if (conflitos.length > 0 && !modoEdicao) {
-      setConflitosDialog({ open: true, conflitos });
-      return; // BLOQUEIA — não salva nada
-    }
-
-    // Sem conflitos — salvar
-    if (modoEdicao && estufa !== estufaOriginal) {
-      const confirmou = window.confirm(
-        `Trocar este croqui da Estufa ${estufaOriginal} para a Estufa ${estufa}?\n\n` +
-        "Os plantios antigos serão movidos para a nova estufa e não serão duplicados."
-      );
-      if (!confirmou) return;
-    }
-    await salvarPlantio();
-  }
-
-  async function salvarPlantio() {
+    if (operacaoEmCurso.current || loadingCroqui) return;
+    operacaoEmCurso.current = true;
     setSaving(true);
+    let gravacaoIniciada = false;
     try {
-      const allCanteiros = await canteirosAPI.list();
-      const safeCanteiros = Array.isArray(allCanteiros) ? allCanteiros : [];
-
-      // Em uma edição, substituímos o croqui anterior para não duplicar
-      // plantios. Primeiro limpamos os registros e canteiros daquela estufa.
-      if (modoEdicao) {
-        const locaisAntigos = [...new Map(originalPlantios.map((p) => [`${p.estufa}-${p.lado}-${p.vao}-${p.canteiro}`, p])).values()];
-        for (const p of originalPlantios) await plantiosAPI.delete(p.id);
-        for (const local of locaisAntigos) {
-          const canteiro = safeCanteiros.find(c => c.estufa === local.estufa && c.lado === local.lado && c.vao === local.vao && c.numero === local.canteiro);
-          if (canteiro) await canteirosAPI.update(canteiro.id, { variedades: [], total_mudas: 0, data_finalizacao: null });
-        }
+      const registros = registrosDoCroqui(vaos, estufa);
+      validarLotePlantio(registros);
+      if (modoEdicao && estufa !== estufaOriginal && !window.confirm(
+        `Trocar este croqui da Estufa ${estufaOriginal} para a Estufa ${estufa}?
+Os registros serão atualizados com os mesmos IDs; nenhum plantio histórico será apagado.`
+      )) return;
+      // Não confiar no estado do diálogo. A leitura confiável precede todo insert/update.
+      const [canteirosAtuais, plantiosAtuais] = await Promise.all([
+        lerRegistrosPlantioConfiaveis(supabase, "canteiros"),
+        modoEdicao ? lerRegistrosPlantioConfiaveis(supabase, "plantios") : Promise.resolve([]),
+      ]);
+      setCanteirosOcupados(canteirosAtuais.filter(c => Number(c.estufa) === Number(estufa) && temOcupacao(c)));
+      const plano = modoEdicao
+        ? planejarEdicaoCroqui(registros, originalPlantios, canteirosAtuais, plantiosAtuais)
+        : planejarNovoPlantio(registros, canteirosAtuais);
+      // Lote inteiro e capacidade final já validados. Edição nunca usa delete/recreate.
+      for (const item of plano.plantios) {
+        gravacaoIniciada = true;
+        if (item.id) await plantiosAPI.update(item.id, item.dados);
+        else await plantiosAPI.create(item.dados);
       }
-
-      for (const vao of vaos) {
-        const semana = getWeekNumber(vao.data);
-
-        for (const [ladoKey, ladoLetra] of [["ladoA", "A"], ["ladoB", "B"]]) {
-          for (let cantIdx = 0; cantIdx < 4; cantIdx++) {
-            const variedadesValidas = vao[ladoKey].canteiros[cantIdx].filter(
-              v => v.variedade.trim() && parseInt(v.quantidade) > 0
-            );
-            if (variedadesValidas.length === 0) continue;
-
-            // Criar registros de plantio
-            for (const v of variedadesValidas) {
-              await plantiosAPI.create({
-                estufa,
-                lado: ladoLetra,
-                vao: vao.vaoNum,
-                canteiro: cantIdx + 1,
-                variedade: v.variedade.trim(),
-                quantidade: parseInt(v.quantidade),
-                data_plantio: vao.data,
-                semana,
-              });
-            }
-
-            // Atualizar canteiro
-            const varMap = {};
-            variedadesValidas.forEach(v => {
-              varMap[v.variedade.trim()] = (varMap[v.variedade.trim()] || 0) + parseInt(v.quantidade);
-            });
-            const novasVariedades = Object.entries(varMap).map(([nome, quantidade]) => ({ nome, quantidade }));
-            const totalMudas = novasVariedades.reduce((s, v) => s + v.quantidade, 0);
-
-            const cantExistente = safeCanteiros.find(
-              c => c.estufa === estufa && c.lado === ladoLetra && c.vao === vao.vaoNum && c.numero === cantIdx + 1
-            );
-
-            if (cantExistente) {
-              await canteirosAPI.update(cantExistente.id, {
-                variedades: novasVariedades,
-                total_mudas: totalMudas,
-                data_plantio_ultimo: vao.data,
-                data_finalizacao: null, // novo ciclo — limpa finalização anterior
-              });
-            } else {
-              await canteirosAPI.create({
-                estufa,
-                lado: ladoLetra,
-                vao: vao.vaoNum,
-                numero: cantIdx + 1,
-                variedades: novasVariedades,
-                total_mudas: totalMudas,
-                data_plantio_ultimo: vao.data,
-              });
-            }
-          }
-        }
+      for (const item of plano.canteiros) {
+        if (item.id) await canteirosAPI.update(item.id, item.dados);
+        else await canteirosAPI.create(item.dados);
       }
-
-      toast.success("Plantio registrado com sucesso!");
-
-      // Imprimir croqui
-      const plantiosParaImprimir = [];
-      for (const vao of vaos) {
-        for (const [ladoKey, ladoLetra] of [["ladoA", "A"], ["ladoB", "B"]]) {
-          for (let cantIdx = 0; cantIdx < 4; cantIdx++) {
-            const variedadesValidas = vao[ladoKey].canteiros[cantIdx].filter(
-              v => v.variedade.trim() && parseInt(v.quantidade) > 0
-            );
-            for (const v of variedadesValidas) {
-              plantiosParaImprimir.push({
-                estufa,
-                vao: vao.vaoNum,
-                lado: ladoLetra,
-                canteiro: cantIdx + 1,
-                variedade: v.variedade.trim(),
-                quantidade: parseInt(v.quantidade),
-                data_plantio: vao.data,
-              });
-            }
-          }
-        }
-      }
-      printCroquiFromPlantios(plantiosParaImprimir, vaos[0]?.data, true);
-
+      toast.success(modoEdicao ? "Croqui atualizado sem apagar IDs ou histórico!" : "Plantio registrado com sucesso!");
+      printCroquiFromPlantios(registros, vaos[0]?.data, true);
       reset();
       onClose();
       onSaved();
     } catch (e) {
-      console.error("confirmar plantio error:", e);
-      toast.error("Erro ao salvar: " + (e.message || "tente novamente"));
+      if (e.conflitos?.length && !modoEdicao && !gravacaoIniciada) {
+        setConflitosDialog({ open: true, conflitos: e.conflitos });
+      } else {
+        toast.error("Erro ao salvar: " + e.message + (gravacaoIniciada ? " Pode haver gravação parcial. Atualize e confira o histórico antes de tentar novamente." : ""));
+      }
+    } finally {
+      operacaoEmCurso.current = false;
+      setSaving(false);
     }
-    setSaving(false);
   }
 
   const vaosArray = estufa ? getVaosArray(estufa) : [];
-  const vaosComCicloAtivo = vaos.filter(v => v.vaoNum && canteirosOcupados.some(c => c.vao === v.vaoNum)).length;
+  const vaosComCicloAtivo = vaos.filter(v => v.vaoNum && canteirosOcupados.some(c => Number(c.vao) === Number(v.vaoNum) && canteiroExigeFechamento(c))).length;
 
   return (
     <>
-      <Dialog open={open} onOpenChange={(o) => { if (!o) { reset(); onClose(); } }}>
+      <Dialog open={open} onOpenChange={(o) => { if (!o && !saving && !loadingCroqui) { reset(); onClose(); } }}>
         <DialogContent className="sm:max-w-3xl max-h-[92vh] overflow-y-auto" onInteractOutside={(e) => e.preventDefault()}>
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
@@ -700,7 +578,7 @@ export default function PlantioEstufaDialog({ open, onClose, onSaved, initialPla
                 <div>
                   <p className="font-semibold text-primary">Como funciona</p>
                   <p className="text-muted-foreground mt-1 text-xs">
-                    Selecione a estufa → carregue o último croqui como template ou comece do zero. Canteiros com ciclo ativo precisam ser fechados antes de registrar novo plantio.
+                    Selecione a estufa → use o último croqui como template com data atual ou comece do zero. Um ciclo de Crisântemo/Girassol bloqueia todo o vão (lados A e B). Statice/Limonium e flores contínuas não exigem fechamento.
                   </p>
                 </div>
               </div>
@@ -725,11 +603,11 @@ export default function PlantioEstufaDialog({ open, onClose, onSaved, initialPla
               </div>
 
               <div className="flex gap-3 justify-end pt-2">
-                <Button variant="outline" onClick={() => { reset(); onClose(); }}>Cancelar</Button>
+                <Button variant="outline" disabled={saving || loadingCroqui} onClick={() => { reset(); onClose(); }}>Cancelar</Button>
                 <Button
                   variant="outline"
                   onClick={() => { if (estufa) handleCroquiEmBranco(); else toast.error("Selecione uma estufa"); }}
-                  disabled={!estufa}
+                  disabled={!estufa || loadingCroqui}
                   className="gap-2"
                 >
                   <RotateCcw className="w-4 h-4" /> Croqui em Branco
@@ -753,11 +631,16 @@ export default function PlantioEstufaDialog({ open, onClose, onSaved, initialPla
                 <div className="flex items-center gap-2 p-2.5 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-800">
                   <ClipboardList className="w-3.5 h-3.5 shrink-0" />
                   <span>
-                    Template da Semana {moment(ultimaDataPlantio).isoWeek()}/{moment(ultimaDataPlantio).year()} carregado — edite o que mudou e confirme
+                    Template da Semana {moment(ultimaDataPlantio).isoWeek()}/{moment(ultimaDataPlantio).isoWeekYear()} carregado para NOVO plantio com data atual — revise e confirme
                   </span>
                 </div>
               )}
 
+              {modoEdicao && (
+                <p className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-xs text-blue-800">
+                  Edição segura: os IDs serão preservados. Plantios removidos bloqueiam o salvamento; restaure-os e ajuste seus valores. Editar uma semana antiga não limpa nem recria o ciclo atual.
+                </p>
+              )}
               {/* Aviso ciclos ativos — agora é BLOQUEIO */}
               {vaosComCicloAtivo > 0 && (
                 <div className="flex items-start gap-2 p-3 bg-red-50 border border-red-300 rounded-lg text-xs text-red-800">
@@ -767,7 +650,7 @@ export default function PlantioEstufaDialog({ open, onClose, onSaved, initialPla
                       {vaosComCicloAtivo} vão(s) com ciclo ativo — plantio bloqueado
                     </p>
                     <p className="mt-0.5 text-red-600">
-                      Ao clicar em "Confirmar Plantio", você será solicitado a fechar os ciclos ativos antes de prosseguir.
+                      Um novo plantio será bloqueado em todo o vão. Correções do próprio ciclo são permitidas; editar histórico antigo não altera a ocupação atual.
                     </p>
                   </div>
                 </div>
@@ -806,10 +689,8 @@ export default function PlantioEstufaDialog({ open, onClose, onSaved, initialPla
                   <VaoBlock
                     key={idx}
                     vaoData={vao}
-                    index={idx}
                     vaosArray={vaosArray}
                     canteirosOcupados={canteirosOcupados}
-                    estufa={estufa}
                     onUpdate={(v) => updateVao(idx, v)}
                     onRemove={() => removeVao(idx)}
                   />
@@ -817,8 +698,8 @@ export default function PlantioEstufaDialog({ open, onClose, onSaved, initialPla
               </div>
 
               <div className="flex gap-3 justify-between pt-2 border-t border-border">
-                <Button variant="outline" onClick={() => setStep("select")}>Voltar</Button>
-                <Button onClick={handleConfirmar} disabled={saving} className="gap-2">
+                <Button variant="outline" disabled={saving || loadingCroqui} onClick={() => { reset(); }}>Voltar</Button>
+                <Button onClick={handleConfirmar} disabled={saving || loadingCroqui} className="gap-2">
                   {saving ? (
                     <>
                       <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
@@ -843,6 +724,7 @@ export default function PlantioEstufaDialog({ open, onClose, onSaved, initialPla
         onFecharCanteiro={fecharCanteiro}
         onFecharVao={fecharVao}
         onCancelar={() => setConflitosDialog({ open: false, conflitos: [] })}
+        busy={saving}
       />
     </>
   );

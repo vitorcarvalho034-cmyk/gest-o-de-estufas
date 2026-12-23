@@ -1,30 +1,27 @@
-import { useState, useEffect } from "react";
-import { plantiosAPI, canteirosAPI } from "@/api/supabaseClient";
+import { useState, useEffect, useRef } from "react";
+import { supabase, plantiosAPI, canteirosAPI } from "@/api/supabaseClient";
 import { Sprout, Plus, LayoutGrid, FileText, ClipboardList, Printer, Pencil, ChevronDown, ChevronRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import LocationSelect from "../components/LocationSelect";
 import PlantioVaoDialog from "../components/PlantioVaoDialog";
 import NotaFiscalDialog from "../components/NotaFiscalDialog";
-import PlantioCSVDialog from "../components/PlantioCSVDialog";
 import PlantioEstufaDialog from "../components/PlantioEstufaDialog";
 import { toast } from "sonner";
 import moment from "moment";
 import { printCroquiFromPlantios } from "../components/CroquiPrint";
-
-function getWeekNumber(date) {
-  return moment(date).isoWeek();
-}
+import { lerRegistrosPlantioConfiaveis, planejarNovoPlantio, validarLotePlantio, semanaAnoPlantio } from "@/lib/regrasPlantio";
 
 export default function Plantio() {
   const [plantios, setPlantios] = useState([]);
-  const [canteiros, setCanteiros] = useState([]);
   const [loading, setLoading] = useState(true);
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const operacaoEmCurso = useRef(false);
   const [vaoDialogOpen, setVaoDialogOpen] = useState(false);
   const [notaDialogOpen, setNotaDialogOpen] = useState(false);
   const [estufaDialogOpen, setEstufaDialogOpen] = useState(false);
@@ -38,19 +35,17 @@ export default function Plantio() {
     canteiro: null,
     variedade: "",
     quantidade: "",
-    data_plantio: new Date().toISOString().split("T")[0],
+    data_plantio: moment().format("YYYY-MM-DD"),
   });
 
   async function loadPlantios() {
     try {
-      const [data, cants] = await Promise.all([
-        plantiosAPI.list(2000),
-        canteirosAPI.list(),
-      ]);
-      setPlantios(Array.isArray(data) ? data : []);
-      setCanteiros(Array.isArray(cants) ? cants : []);
+      const data = await plantiosAPI.listAll();
+      if (!Array.isArray(data)) throw new Error("Resposta inválida ao carregar plantios.");
+      setPlantios(data);
     } catch (e) {
       console.warn('loadPlantios error:', e);
+      toast.error("Não foi possível carregar o histórico: " + e.message);
     } finally {
       setLoading(false);
     }
@@ -65,59 +60,32 @@ export default function Plantio() {
   }
 
   async function handleSubmit() {
-    if (!form.estufa || !form.lado || !form.vao || !form.canteiro || !form.variedade || !form.quantidade) {
-      toast.error("Preencha todos os campos obrigatórios");
-      return;
-    }
-
+    if (operacaoEmCurso.current) return;
+    operacaoEmCurso.current = true;
+    setSaving(true);
+    let gravacaoIniciada = false;
     try {
-      await plantiosAPI.create({
-        ...form,
-        quantidade: parseInt(form.quantidade),
-        semana: getWeekNumber(form.data_plantio),
-      });
-
-      // Update canteiro
-      const allCanteiros = await canteirosAPI.list();
-      const safeCanteiros = Array.isArray(allCanteiros) ? allCanteiros : [];
-      const matchingCanteiros = safeCanteiros.filter(c =>
-        c.estufa === form.estufa &&
-        c.lado === form.lado &&
-        c.vao === form.vao &&
-        c.numero === form.canteiro
-      );
-
-      if (matchingCanteiros.length > 0) {
-        const cant = matchingCanteiros[0];
-        const variedades = cant.variedades || [];
-        const existing = variedades.find((v) => v.nome === form.variedade);
-        let updated;
-        if (existing) {
-          updated = variedades.map((v) =>
-            v.nome === form.variedade ? { ...v, quantidade: v.quantidade + parseInt(form.quantidade) } : v
-          );
-        } else {
-          if (variedades.length >= 4) {
-            toast.error("Canteiro já possui 4 variedades");
-            return;
-          }
-          updated = [...variedades, { nome: form.variedade, quantidade: parseInt(form.quantidade) }];
-        }
-        const totalMudas = updated.reduce((s, v) => s + v.quantidade, 0);
-        if (totalMudas > 2000) {
-          toast.error("Total ultrapassaria 2000 mudas neste canteiro");
-          return;
-        }
-        await canteirosAPI.update(cant.id, { variedades: updated, total_mudas: totalMudas });
+      const registro = { ...form, variedade: String(form.variedade || "").trim(),
+        quantidade: Number(form.quantidade), semana: moment(form.data_plantio).isoWeek() };
+      validarLotePlantio([registro]);
+      const atuais = await lerRegistrosPlantioConfiaveis(supabase, "canteiros", { estufa: form.estufa, vao: form.vao });
+      // Pré-validar todo o plano e a ocupação dos dois lados antes do primeiro insert.
+      const plano = planejarNovoPlantio([registro], atuais);
+      gravacaoIniciada = true;
+      await plantiosAPI.create(plano.plantios[0].dados);
+      for (const item of plano.canteiros) {
+        if (item.id) await canteirosAPI.update(item.id, item.dados);
+        else await canteirosAPI.create(item.dados);
       }
-
       toast.success("Plantio registrado");
       setDialogOpen(false);
-      setForm({ estufa: null, lado: "", vao: null, canteiro: null, variedade: "", quantidade: "", data_plantio: new Date().toISOString().split("T")[0] });
-      loadPlantios();
+      setForm({ estufa: null, lado: "", vao: null, canteiro: null, variedade: "", quantidade: "", data_plantio: moment().format("YYYY-MM-DD") });
+      await loadPlantios();
     } catch (e) {
-      console.error('handleSubmit error:', e);
-      toast.error("Erro ao registrar plantio");
+      toast.error("Erro ao registrar plantio: " + e.message + (gravacaoIniciada ? " Pode haver gravação parcial. Atualize e confira o histórico antes de tentar novamente." : ""));
+    } finally {
+      operacaoEmCurso.current = false;
+      setSaving(false);
     }
   }
 
@@ -155,27 +123,6 @@ export default function Plantio() {
         </div>
       </div>
 
-      {/* Alertas de canteiros quase cheios */}
-      {canteiros.filter((c) => (c.total_mudas || 0) >= 1600).length > 0 && (
-        <div className="rounded-xl border border-orange-300 bg-orange-50 p-4 space-y-2">
-          <div className="flex items-center gap-2 text-orange-800">
-            <Sprout className="w-4 h-4 text-orange-500" />
-            <span className="font-semibold text-sm">Canteiros com Capacidade Alta (&gt;80%)</span>
-            <span className="ml-auto text-xs bg-orange-200 text-orange-800 rounded-full px-2 py-0.5 font-semibold">
-              {canteiros.filter((c) => (c.total_mudas || 0) >= 1600).length} canteiro(s)
-            </span>
-          </div>
-          <div className="space-y-1">
-            {canteiros.filter((c) => (c.total_mudas || 0) >= 1600).slice(0, 5).map((c) => (
-              <div key={c.id} className="flex items-center justify-between bg-white rounded-lg px-3 py-2 border border-orange-200 text-sm">
-                <span className="font-medium">E{c.estufa} {c.lado} V{c.vao}-C{c.numero}</span>
-                <span className="text-orange-700 font-bold">{c.total_mudas} / 2000 mudas ({Math.round((c.total_mudas / 2000) * 100)}%)</span>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
       {/* Search */}
       <div className="relative">
         <input
@@ -201,8 +148,10 @@ export default function Plantio() {
           // Agrupar por semana/ano
           const porSemana = {};
           for (const p of filtered) {
-            const key = `${p.semana || 0}-${moment(p.data_plantio).year()}`;
-            if (!porSemana[key]) porSemana[key] = { semana: p.semana, ano: moment(p.data_plantio).year(), data: p.data_plantio, plantios: [] };
+            const ref = semanaAnoPlantio(p);
+            const key = `${ref.semana}-${ref.ano}`;
+            if (!porSemana[key]) porSemana[key] = { ...ref, plantios: [] };
+            if (p.data_plantio > porSemana[key].data) porSemana[key].data = p.data_plantio;
             porSemana[key].plantios.push(p);
           }
           const semanas = Object.entries(porSemana).sort((a, b) => {
@@ -212,9 +161,9 @@ export default function Plantio() {
 
           return semanas.map(([key, grupo]) => {
             const isAberta = semanaAberta === key;
-            const totalMudas = grupo.plantios.reduce((s, p) => s + (p.quantidade || 0), 0);
+            const totalMudas = grupo.plantios.reduce((s, p) => s + (Number(p.quantidade) || 0), 0);
             const variedades = [...new Set(grupo.plantios.map(p => p.variedade).filter(Boolean))];
-            const isAtual = grupo.semana === moment().isoWeek() && grupo.ano === moment().year();
+            const isAtual = grupo.semana === moment().isoWeek() && grupo.ano === moment().isoWeekYear();
 
             return (
               <Card key={key} className="overflow-hidden">
@@ -243,7 +192,7 @@ export default function Plantio() {
                         className="gap-1.5 text-xs border-primary/30 text-primary hover:bg-primary/5"
                         onClick={(e) => {
                           e.stopPropagation();
-                          setEditCroquiPlantios({ estufa: numeroEstufa, plantios: grupo.plantios.filter((p) => p.estufa === numeroEstufa) });
+                          setEditCroquiPlantios({ estufa: numeroEstufa, plantios: plantios.filter((p) => { const ref = semanaAnoPlantio(p); return Number(p.estufa) === Number(numeroEstufa) && ref.semana === grupo.semana && ref.ano === grupo.ano; }) });
                         }}
                       >
                         <Pencil className="w-3.5 h-3.5" /> Editar E{numeroEstufa}
@@ -255,7 +204,11 @@ export default function Plantio() {
                       className="gap-1.5 text-xs"
                       onClick={(e) => {
                         e.stopPropagation();
-                        printCroquiFromPlantios(grupo.plantios, grupo.data, true);
+                        const completos = plantios.filter(p => {
+                          const ref = semanaAnoPlantio(p);
+                          return ref.semana === grupo.semana && ref.ano === grupo.ano;
+                        });
+                        printCroquiFromPlantios(completos, grupo.data, true);
                       }}
                     >
                       <Printer className="w-3.5 h-3.5" /> Croqui
@@ -295,7 +248,7 @@ export default function Plantio() {
         })()}
       </div>
 
-      <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
+      <Dialog open={dialogOpen} onOpenChange={(o) => { if (!saving) setDialogOpen(o); }}>
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>Novo Plantio</DialogTitle>
@@ -339,8 +292,8 @@ export default function Plantio() {
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setDialogOpen(false)}>Cancelar</Button>
-            <Button onClick={handleSubmit}>Registrar</Button>
+            <Button variant="outline" disabled={saving} onClick={() => setDialogOpen(false)}>Cancelar</Button>
+            <Button onClick={handleSubmit} disabled={saving}>{saving ? "Salvando..." : "Registrar"}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

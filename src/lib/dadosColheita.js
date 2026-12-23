@@ -1,356 +1,218 @@
 import moment from "moment";
 import { VARIEDADES } from "@/lib/variedades";
 import { normalizarVariedade, isVariedadeFixa, isVariedadeGirassol } from "@/lib/coresVariedades";
-import { getHastesColheita } from "@/lib/colheitaHastes";
+import { getHastesColheita, isArea5Registro, isStatice, isLimonium, isGirassol, VARIEDADES_AREA5, getLocalArea5 } from "@/lib/colheitaHastes";
 
 export const AREA_M2_POR_CANTEIRO = 27.24;
-
-const VARIEDADES_CRISANTEMO = new Set(
-  VARIEDADES.map((variedade) => normalizarVariedade(variedade).toUpperCase())
-);
-
-export const DIAS_SEMANA = [
-  { numero: 1, nome: "Segunda-feira" },
-  { numero: 2, nome: "Terça-feira" },
-  { numero: 3, nome: "Quarta-feira" },
-  { numero: 4, nome: "Quinta-feira" },
-  { numero: 5, nome: "Sexta-feira" },
-  { numero: 6, nome: "Sábado" },
-  { numero: 7, nome: "Domingo" },
+export const CULTURAS_COLHEITA = [
+  { value: "crisantemo", label: "Crisântemo" }, { value: "statice", label: "Statice" },
+  { value: "limonium", label: "Limonium" }, { value: "girassol", label: "Girassol" },
+  { value: "folhagens", label: "Folhagens" },
 ];
-
-// Mantido localmente para não depender do idioma configurado no navegador.
+export const DIAS_SEMANA = ["Segunda-feira", "Terça-feira", "Quarta-feira", "Quinta-feira", "Sexta-feira", "Sábado", "Domingo"].map((nome, indice) => ({ numero: indice + 1, nome }));
 export const MESES_PT_BR = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"];
-
-export function numeroSeguro(valor) {
-  const numero = Number(valor);
-  return Number.isFinite(numero) && numero > 0 ? numero : 0;
+const oficiais = new Set(VARIEDADES.map((nome) => normalizarVariedade(nome).toUpperCase()));
+const lista = (valor) => Array.isArray(valor) ? valor : [];
+const datasValidadas = new Map();
+const dataValida = (valor) => {
+  if (typeof valor !== "string") return false;
+  if (!datasValidadas.has(valor)) {
+    if (datasValidadas.size > 5000) datasValidadas.clear();
+    datasValidadas.set(valor, moment(valor, "YYYY-MM-DD", true).isValid());
+  }
+  return datasValidadas.get(valor);
+};
+export function numeroSeguro(valor) { const n = Number(valor); return Number.isFinite(n) && n > 0 ? n : 0; }
+const nomesNormalizados = new Map();
+export function nomeCanonicamenteNormalizado(valor) {
+  const texto = String(valor || "");
+  if (!nomesNormalizados.has(texto)) {
+    if (nomesNormalizados.size > 5000) nomesNormalizados.clear();
+    nomesNormalizados.set(texto, normalizarVariedade(texto).trim());
+  }
+  return nomesNormalizados.get(texto);
+}
+const chaveNome = (nome) => nomeCanonicamenteNormalizado(nome).toUpperCase();
+export function isCrisantemo(nome) { return !!nome && !isVariedadeFixa(nome) && !isVariedadeGirassol(nome) && oficiais.has(chaveNome(nome)); }
+const culturasPorNome = new Map();
+function classificarSemCache(valor = {}) {
+  const registro = typeof valor === "string" ? { variedade: valor } : (valor || {});
+  const nome = nomeCanonicamenteNormalizado(registro.variedade || registro.nome);
+  // Girassol da Área 5 soma à cultura, mantendo a origem no detalhamento.
+  if (nome && (isGirassol(nome) || isVariedadeGirassol(nome))) return "girassol";
+  if (isStatice(nome)) return "statice";
+  if (isLimonium(nome)) return "limonium";
+  if (isArea5Registro(registro) || VARIEDADES_AREA5.some((v) => chaveNome(v) === chaveNome(nome))) return "folhagens";
+  if (isCrisantemo(nome)) return "crisantemo";
+  if (isVariedadeFixa(nome)) return "statice";
+  return "nao_classificada";
+}
+export function classificarCultura(valor = {}) {
+  const registro = typeof valor === "string" ? { variedade: valor } : (valor || {});
+  const chave = `${isArea5Registro(registro) ? "area5" : "estufa"}|${String(registro.variedade || registro.nome || "")}`;
+  if (!culturasPorNome.has(chave)) {
+    if (culturasPorNome.size > 10000) culturasPorNome.clear();
+    culturasPorNome.set(chave, classificarSemCache(registro));
+  }
+  return culturasPorNome.get(chave);
+}
+export function nomeCultura(valor) { return CULTURAS_COLHEITA.find((item) => item.value === valor)?.label || "Não classificada"; }
+export function origemRegistro(registro) { return isArea5Registro(registro) ? `Área 5 · ${getLocalArea5(registro)}` : `Estufa ${registro.estufa || "não informada"}`; }
+function chaveCanteiro(r) { return r?.estufa && r?.lado && r?.vao && r?.canteiro ? `${r.estufa}|${r.lado}|${r.vao}|${r.canteiro}` : null; }
+const comCiclo = (r) => ["crisantemo", "girassol"].includes(classificarCultura(r)) && !isArea5Registro(r);
+function semanaAtende(valor, semana) { return valor == null || valor === "all" || (Array.isArray(valor) && !valor.length) || (Array.isArray(valor) ? valor : [valor]).map(Number).includes(semana); }
+function pertenceAoFiltro(r, filtros, campoData, metadados) {
+  const dadosData = metadados?.data(r?.[campoData]);
+  if (!(metadados ? dadosData.valida : dataValida(r?.[campoData]))) return false;
+  const data = metadados ? null : moment(r[campoData], "YYYY-MM-DD");
+  return (!filtros.ano || (metadados ? dadosData.ano : data.year()) === Number(filtros.ano))
+    && semanaAtende(filtros.semana, metadados ? dadosData.semana : data.isoWeek())
+    && (!filtros.mes || filtros.mes === "all" || (metadados ? dadosData.mes : data.month()) + 1 === Number(filtros.mes))
+    && (!filtros.estufa || filtros.estufa === "all" || Number(r.estufa) === Number(filtros.estufa))
+    && (!filtros.local || filtros.local === "all" || getLocalArea5(r) === filtros.local)
+    && (!filtros.variedade || filtros.variedade === "all" || chaveNome(r.variedade) === chaveNome(filtros.variedade))
+    && (!filtros.cultura || filtros.cultura === "all" || (metadados ? metadados.cultura(r) : classificarCultura(r)) === filtros.cultura);
 }
 
-export function nomeCanonicamenteNormalizado(variedade) {
-  return normalizarVariedade(String(variedade || "")).trim();
+/** Mesmo dia/canteiro = um plantio. Próximo plantio de qualquer variedade delimita o ciclo anterior. */
+export function prepararIndicePlantios(plantios = []) {
+  const grupos = new Map();
+  lista(plantios).filter((p) => chaveCanteiro(p) && dataValida(p.data_plantio)).forEach((p) => {
+    const local = chaveCanteiro(p);
+    if (!grupos.has(local)) grupos.set(local, new Map());
+    const datas = grupos.get(local);
+    if (!datas.has(p.data_plantio)) datas.set(p.data_plantio, { local, data: p.data_plantio, plantios: [] });
+    datas.get(p.data_plantio).plantios.push(p);
+  });
+  return new Map([...grupos].map(([local, datas]) => [local, [...datas.values()].sort((a, b) => a.data.localeCompare(b.data))]));
 }
-
-function semanaAtendeFiltro(valorFiltro, semanaRegistro) {
-  if (valorFiltro === undefined || valorFiltro === "all" || valorFiltro === null) return true;
-  if (Array.isArray(valorFiltro) && valorFiltro.length === 0) return true;
-  const semanas = Array.isArray(valorFiltro) ? valorFiltro : [valorFiltro];
-  return semanas.map(Number).includes(Number(semanaRegistro));
+export function associarRegistroAoCiclo(r, indice) {
+  if (!comCiclo(r)) return null;
+  const data = r.data_colheita || r.data_descarte;
+  const ciclos = indice.get(chaveCanteiro(r)) || [];
+  const ciclo = [...ciclos].reverse().find((c) => c.data <= data);
+  if (!ciclo) return null;
+  const plantios = ciclo.plantios.filter((p) => chaveNome(p.variedade) === chaveNome(r.variedade));
+  if (!plantios.length) return null;
+  const quantidade = plantios.reduce((s, p) => s + numeroSeguro(p.quantidade), 0);
+  const totalCanteiro = ciclo.plantios.reduce((s, p) => s + numeroSeguro(p.quantidade), 0);
+  const nome = nomeCanonicamenteNormalizado(plantios[0].variedade);
+  return { id: `${ciclo.local}|${ciclo.data}|${chaveNome(nome)}`, local: ciclo.local, data_plantio: ciclo.data,
+    variedade: nome, quantidade, area_m2: classificarCultura(r) === "crisantemo" && totalCanteiro > 0 ? AREA_M2_POR_CANTEIRO * quantidade / totalCanteiro : null,
+    estufa: r.estufa, lado: r.lado, vao: r.vao, canteiro: r.canteiro };
 }
-
-export function isCrisantemo(variedade) {
-  const nome = nomeCanonicamenteNormalizado(variedade);
-  if (!nome || isVariedadeFixa(nome) || isVariedadeGirassol(nome)) return false;
-  return VARIEDADES_CRISANTEMO.has(nome.toUpperCase());
-}
-
-function chaveCanteiro(registro) {
-  const { estufa, lado, vao, canteiro } = registro || {};
-  if (!estufa || !lado || !vao || !canteiro) return null;
-  return `E${estufa}-${lado}-V${vao}-C${canteiro}`;
-}
-
 export function construirCiclosPrimeiraColheita(plantios = [], colheitas = [], filtros = {}) {
-  const plantiosValidos = plantios
-    .filter((plantio) => isCrisantemo(plantio?.variedade) && moment(plantio?.data_plantio, "YYYY-MM-DD", true).isValid())
-    .map((plantio) => ({ ...plantio, _chave: chaveCanteiro(plantio), _variedade: nomeCanonicamenteNormalizado(plantio.variedade) }))
-    .filter((plantio) => plantio._chave && plantio._variedade)
-    .sort((a, b) => moment(a.data_plantio).valueOf() - moment(b.data_plantio).valueOf());
-
-  const colheitasValidas = colheitas
-    .filter((colheita) => isCrisantemo(colheita?.variedade) && moment(colheita?.data_colheita, "YYYY-MM-DD", true).isValid())
-    .map((colheita) => ({ ...colheita, _chave: chaveCanteiro(colheita), _variedade: nomeCanonicamenteNormalizado(colheita.variedade) }))
-    .filter((colheita) => colheita._chave && colheita._variedade);
-
-  const gruposPlantio = new Map();
-  plantiosValidos.forEach((plantio) => {
-    const grupo = `${plantio._chave}|${plantio._variedade}`;
-    if (!gruposPlantio.has(grupo)) gruposPlantio.set(grupo, []);
-    gruposPlantio.get(grupo).push(plantio);
+  const indice = prepararIndicePlantios(plantios);
+  const primeiras = new Map();
+  lista(colheitas).filter((r) => dataValida(r.data_colheita) && getHastesColheita(r) > 0).forEach((r) => {
+    const ciclo = associarRegistroAoCiclo(r, indice);
+    if (!ciclo) return;
+    const atual = primeiras.get(ciclo.id);
+    if (!atual || r.data_colheita < atual.data_primeira_colheita) primeiras.set(ciclo.id, { ...ciclo, cultura: classificarCultura(r), data_primeira_colheita: r.data_colheita, data_colheita: r.data_colheita });
   });
-
-  const ciclos = [];
-  gruposPlantio.forEach((lista) => {
-    lista.forEach((plantio, indice) => {
-      const proximoPlantio = lista[indice + 1]?.data_plantio;
-      const primeiraColheita = colheitasValidas
-        .filter((colheita) => colheita._chave === plantio._chave && colheita._variedade === plantio._variedade)
-        .filter((colheita) => colheita.data_colheita >= plantio.data_plantio)
-        .filter((colheita) => !proximoPlantio || colheita.data_colheita < proximoPlantio)
-        .sort((a, b) => a.data_colheita.localeCompare(b.data_colheita))[0];
-
-      if (!primeiraColheita) return;
-      const dias = moment(primeiraColheita.data_colheita, "YYYY-MM-DD").diff(moment(plantio.data_plantio, "YYYY-MM-DD"), "days");
-      if (dias < 0) return;
-
-      const dataReferencia = moment(primeiraColheita.data_colheita, "YYYY-MM-DD");
-      if (filtros.ano && dataReferencia.year() !== Number(filtros.ano)) return;
-      if (!semanaAtendeFiltro(filtros.semana, dataReferencia.isoWeek())) return;
-      if (filtros.estufa !== undefined && filtros.estufa !== "all" && Number(plantio.estufa) !== Number(filtros.estufa)) return;
-      if (filtros.variedade !== undefined && filtros.variedade !== "all" && plantio._variedade !== filtros.variedade) return;
-
-      ciclos.push({
-        variedade: plantio._variedade,
-        estufa: plantio.estufa,
-        lado: plantio.lado,
-        vao: plantio.vao,
-        canteiro: plantio.canteiro,
-        data_plantio: plantio.data_plantio,
-        data_primeira_colheita: primeiraColheita.data_colheita,
-        semana_primeira_colheita: primeiraColheita.semana || dataReferencia.isoWeek(),
-        dias,
-      });
-    });
-  });
-
-  const agrupado = new Map();
-  ciclos.forEach((ciclo) => {
-    if (!agrupado.has(ciclo.variedade)) agrupado.set(ciclo.variedade, []);
-    agrupado.get(ciclo.variedade).push(ciclo);
-  });
-
-  const porVariedade = [...agrupado.entries()].map(([nome, itens]) => {
-    const soma = itens.reduce((total, item) => total + item.dias, 0);
-    const media_dias = Number((soma / itens.length).toFixed(1));
-    const semanas_completas = Math.floor(media_dias / 7);
-    const dias_restantes = Number((media_dias - semanas_completas * 7).toFixed(1));
-    return {
-      variedade: nome,
-      ciclos_analisados: itens.length,
-      media_dias,
-      media_semanas: Number((media_dias / 7).toFixed(2)),
-      media_semanas_completas: semanas_completas,
-      media_dias_restantes: dias_restantes,
-      menor_ciclo: Math.min(...itens.map((item) => item.dias)),
-      maior_ciclo: Math.max(...itens.map((item) => item.dias)),
-      ciclos: itens,
-    };
-  }).sort((a, b) => a.variedade.localeCompare(b.variedade, "pt-BR", { sensitivity: "base" }));
-
+  const ciclos = [...primeiras.values()].filter((r) => pertenceAoFiltro(r, filtros, "data_colheita") && (!filtros.ciclo || filtros.ciclo === "all" || r.id === filtros.ciclo))
+    .map((r) => ({ ...r, semana_primeira_colheita: moment(r.data_primeira_colheita).isoWeek(), dias: moment(r.data_primeira_colheita).diff(moment(r.data_plantio), "days") }));
+  const nomes = [...new Set(ciclos.map((r) => r.variedade))];
+  const porVariedade = nomes.map((variedade) => {
+    const itens = ciclos.filter((r) => r.variedade === variedade);
+    const media_dias = itens.reduce((s, r) => s + r.dias, 0) / itens.length;
+    return { variedade, cultura: itens[0].cultura, ciclos_analisados: itens.length, media_dias, media_semanas: media_dias / 7,
+      media_semanas_completas: Math.floor(media_dias / 7), media_dias_restantes: media_dias % 7,
+      menor_ciclo: Math.min(...itens.map((r) => r.dias)), maior_ciclo: Math.max(...itens.map((r) => r.dias)), ciclos: itens };
+  }).sort((a, b) => a.variedade.localeCompare(b.variedade, "pt-BR"));
   return { ciclos, porVariedade };
 }
-
-function pertenceAoFiltro(registro, filtros, campoData) {
-  const data = registro?.[campoData];
-  if (!data || !moment(data, "YYYY-MM-DD", true).isValid()) return false;
-  const dataMoment = moment(data, "YYYY-MM-DD");
-
-  if (filtros.ano && dataMoment.year() !== Number(filtros.ano)) return false;
-  if (!semanaAtendeFiltro(filtros.semana, dataMoment.isoWeek())) return false;
-  if (filtros.estufa !== "all" && Number(registro.estufa) !== Number(filtros.estufa)) return false;
-
-  if (filtros.variedade !== "all" && nomeCanonicamenteNormalizado(registro.variedade) !== filtros.variedade) return false;
-  return true;
+function resumir(colheitas, descartes, indice, resolverCiclo = (r) => associarRegistroAoCiclo(r, indice)) {
+  const ciclos = new Map();
+  const locais = new Set();
+  let hastes_associadas = 0;
+  let hastes_com_area = 0;
+  colheitas.forEach((r) => {
+    if (chaveCanteiro(r)) locais.add(chaveCanteiro(r));
+    const ciclo = resolverCiclo(r);
+    if (!ciclo) return;
+    ciclos.set(ciclo.id, ciclo);
+    if (ciclo.quantidade > 0) hastes_associadas += getHastesColheita(r);
+    if (ciclo.area_m2 > 0) hastes_com_area += getHastesColheita(r);
+  });
+  const area_m2 = [...ciclos.values()].reduce((s, c) => s + (c.area_m2 || 0), 0);
+  const plantado = [...ciclos.values()].reduce((s, c) => s + c.quantidade, 0);
+  const hastes_colhidas = colheitas.reduce((s, r) => s + getHastesColheita(r), 0);
+  const hastes_descartadas = descartes.reduce((s, r) => s + numeroSeguro(r.quantidade), 0);
+  const total = hastes_colhidas + hastes_descartadas;
+  return { hastes_colhidas, hastes_descartadas, cestos: colheitas.reduce((s, r) => s + numeroSeguro(r.cestos), 0),
+    canteiros: locais.size, ciclos: ciclos.size, plantado, area_m2: area_m2 || null, hastes_associadas, hastes_com_area,
+    produtividade_m2: area_m2 > 0 ? hastes_com_area / area_m2 : null,
+    colhido_plantado_pct: plantado > 0 ? hastes_associadas / plantado * 100 : null,
+    produtividade_pe: null, // Cadastro confirmado de pés será fornecido posteriormente.
+    aproveitamento_pct: total > 0 ? hastes_colhidas / total * 100 : null,
+    descarte_pct: total > 0 ? hastes_descartadas / total * 100 : null,
+    registros_colheita: colheitas.length, registros_descarte: descartes.length };
 }
-
-function novaLinhaVariedade(nome) {
-  return {
-    variedade: nome,
-    hastes_colhidas: 0,
-    cestos: 0,
-    hastes_descartadas: 0,
-    canteiros: new Set(),
-    ciclos: new Set(),
+export function construirAnaliseColheita(colheitas = [], descartes = [], filtros = {}, plantios = []) {
+  const indice = prepararIndicePlantios(plantios);
+  // Apenas desta construção: não altera registros nem reutiliza associações com outro índice.
+  const datas = new Map();
+  const culturas = new Map();
+  const associacoes = new Map();
+  const metadados = {
+    data(valor) {
+      if (!datas.has(valor)) {
+        const valida = dataValida(valor);
+        const data = valida ? moment(valor, "YYYY-MM-DD") : null;
+        datas.set(valor, valida ? { valida, ano: data.year(), mes: data.month(), semana: data.isoWeek(), semanaISO: data.format("GGGG-WW"), diaSemana: data.isoWeekday() } : { valida });
+      }
+      return datas.get(valor);
+    },
+    semanaISO(valor) {
+      const dadosData = metadados.data(valor);
+      if (!dadosData.valida && !Object.prototype.hasOwnProperty.call(dadosData, "semanaISO")) dadosData.semanaISO = moment(valor).format("GGGG-WW");
+      return dadosData.semanaISO;
+    },
+    cultura(r) {
+      if (!culturas.has(r)) culturas.set(r, classificarCultura(r));
+      return culturas.get(r);
+    },
   };
-}
-
-function prepararCiclos(plantios = []) {
-  const grupos = new Map();
-  plantios.filter((plantio) => isCrisantemo(plantio?.variedade) && chaveCanteiro(plantio) && plantio.data_plantio)
-    .forEach((plantio) => {
-      const variedade = nomeCanonicamenteNormalizado(plantio.variedade);
-      const grupo = `${chaveCanteiro(plantio)}|${variedade}`;
-      if (!grupos.has(grupo)) grupos.set(grupo, []);
-      grupos.get(grupo).push(plantio);
-    });
-  grupos.forEach((lista) => lista.sort((a, b) => a.data_plantio.localeCompare(b.data_plantio)));
-  return grupos;
-}
-
-function cicloDaColheita(colheita, ciclos) {
-  const chave = chaveCanteiro(colheita);
-  const variedade = nomeCanonicamenteNormalizado(colheita.variedade);
-  const lista = ciclos.get(`${chave}|${variedade}`) || [];
-  for (let indice = lista.length - 1; indice >= 0; indice -= 1) {
-    const plantio = lista[indice];
-    const proximo = lista[indice + 1]?.data_plantio;
-    if (plantio.data_plantio <= colheita.data_colheita && (!proximo || colheita.data_colheita < proximo)) {
-      return `${chave}|${variedade}|${plantio.data_plantio}`;
-    }
-  }
-  return chave ? `sem-ciclo|${chave}` : `sem-canteiro|${variedade}`;
-}
-
-function consolidarVariedades(colheitas, descartes, plantios = []) {
-  const mapa = new Map();
-  const ciclos = prepararCiclos(plantios);
-  const getLinha = (variedade) => {
-    const nome = nomeCanonicamenteNormalizado(variedade);
-    if (!mapa.has(nome)) mapa.set(nome, novaLinhaVariedade(nome));
-    return mapa.get(nome);
+  const resolverCiclo = (r) => {
+    if (!associacoes.has(r)) associacoes.set(r, associarRegistroAoCiclo(r, indice));
+    return associacoes.get(r);
   };
-
-  colheitas.forEach((colheita) => {
-    const linha = getLinha(colheita.variedade);
-    linha.hastes_colhidas += getHastesColheita(colheita);
-    linha.cestos += numeroSeguro(colheita.cestos);
-    const canteiro = chaveCanteiro(colheita);
-    if (canteiro) linha.canteiros.add(canteiro);
-    linha.ciclos.add(cicloDaColheita(colheita, ciclos));
-  });
-
-  descartes.forEach((descarte) => {
-    const linha = getLinha(descarte.variedade);
-    linha.hastes_descartadas += numeroSeguro(descarte.quantidade);
-  });
-
-  return [...mapa.values()]
-    .map((linha) => {
-      const area_m2 = linha.canteiros.size * AREA_M2_POR_CANTEIRO;
-      const total_processado = linha.hastes_colhidas + linha.hastes_descartadas;
-      return {
-        variedade: linha.variedade,
-        hastes_colhidas: linha.hastes_colhidas,
-        cestos: linha.cestos,
-        hastes_descartadas: linha.hastes_descartadas,
-        canteiros: linha.canteiros.size,
-        ciclos: linha.ciclos.size,
-        area_m2: Number(area_m2.toFixed(2)),
-        produtividade_m2: area_m2 > 0 ? Number((linha.hastes_colhidas / area_m2).toFixed(2)) : 0,
-        aproveitamento_pct: total_processado > 0 ? Number(((linha.hastes_colhidas / total_processado) * 100).toFixed(2)) : 0,
-        descarte_pct: total_processado > 0 ? Number(((linha.hastes_descartadas / total_processado) * 100).toFixed(2)) : 0,
-      };
-    })
-    .sort((a, b) => a.variedade.localeCompare(b.variedade, "pt-BR", { sensitivity: "base" }));
-}
-
-function consolidarPorMes(colheitas, descartes, variedadeSelecionada) {
-  const mapa = new Map();
-  for (let mes = 1; mes <= 12; mes += 1) {
-    const chave = String(mes).padStart(2, "0");
-    mapa.set(chave, {
-      mes_numero: mes,
-      mes: MESES_PT_BR[mes - 1],
-      hastes_colhidas: 0,
-      hastes_descartadas: 0,
-      cestos: 0,
-      canteiros: new Set(),
-    });
-  }
-
-  colheitas.forEach((colheita) => {
-    if (variedadeSelecionada !== "all" && nomeCanonicamenteNormalizado(colheita.variedade) !== variedadeSelecionada) return;
-    const chave = moment(colheita.data_colheita, "YYYY-MM-DD").format("MM");
-    const linha = mapa.get(chave);
-    linha.hastes_colhidas += getHastesColheita(colheita);
-    linha.cestos += numeroSeguro(colheita.cestos);
-    const canteiro = chaveCanteiro(colheita);
-    if (canteiro) linha.canteiros.add(canteiro);
-  });
-
-  descartes.forEach((descarte) => {
-    if (variedadeSelecionada !== "all" && nomeCanonicamenteNormalizado(descarte.variedade) !== variedadeSelecionada) return;
-    const chave = moment(descarte.data_descarte, "YYYY-MM-DD").format("MM");
-    const linha = mapa.get(chave);
-    linha.hastes_descartadas += numeroSeguro(descarte.quantidade);
-  });
-
-  const totalAnual = [...mapa.values()].reduce((soma, linha) => soma + linha.hastes_colhidas, 0);
-  return [...mapa.values()].map((linha) => {
-    const area_m2 = linha.canteiros.size * AREA_M2_POR_CANTEIRO;
-    const processado = linha.hastes_colhidas + linha.hastes_descartadas;
-    return {
-      mes_numero: linha.mes_numero,
-      mes: linha.mes,
-      hastes_colhidas: linha.hastes_colhidas,
-      hastes_descartadas: linha.hastes_descartadas,
-      cestos: linha.cestos,
-      canteiros: linha.canteiros.size,
-      area_m2: Number(area_m2.toFixed(2)),
-      produtividade_m2: area_m2 > 0 ? Number((linha.hastes_colhidas / area_m2).toFixed(2)) : 0,
-      aproveitamento_pct: processado > 0 ? Number(((linha.hastes_colhidas / processado) * 100).toFixed(2)) : 0,
-      participacao_anual_pct: totalAnual > 0 ? Number(((linha.hastes_colhidas / totalAnual) * 100).toFixed(2)) : 0,
+  const resumirGrupo = (colhidas, perdas) => resumir(colhidas, perdas, indice, resolverCiclo);
+  const colheitasPeriodo = lista(colheitas).filter((r) => pertenceAoFiltro(r, filtros, "data_colheita", metadados));
+  const descartesPeriodo = lista(descartes).filter((r) => pertenceAoFiltro(r, filtros, "data_descarte", metadados));
+  const cicloAtende = (r) => !filtros.ciclo || filtros.ciclo === "all" || resolverCiclo(r)?.id === filtros.ciclo;
+  const filtradas = colheitasPeriodo.filter((r) => metadados.cultura(r) !== "nao_classificada" && cicloAtende(r));
+  const descartados = descartesPeriodo.filter((r) => metadados.cultura(r) !== "nao_classificada" && cicloAtende(r));
+  const agrupar = (chaveFn, completar = () => ({})) => {
+    const grupos = new Map();
+    const inserir = (registro, tipo) => {
+      const chave = chaveFn(registro);
+      if (!grupos.has(chave)) grupos.set(chave, { colheitas: [], descartes: [], primeiro: registro });
+      grupos.get(chave)[tipo].push(registro);
     };
-  });
-}
-
-function consolidarDiasSemana(colheitas) {
-  const mapa = new Map(DIAS_SEMANA.map((dia) => [dia.numero, { ...dia, hastes_colhidas: 0, cestos: 0, registros: 0 }]));
-  colheitas.forEach((colheita) => {
-    const dia = moment(colheita.data_colheita, "YYYY-MM-DD").isoWeekday();
-    const linha = mapa.get(dia);
-    linha.hastes_colhidas += getHastesColheita(colheita);
-    linha.cestos += numeroSeguro(colheita.cestos);
-    linha.registros += 1;
-  });
-  return [...mapa.values()];
-}
-
-function registrosNaoClassificados(registros, campoData, filtros) {
-  return registros
-    .filter((registro) => pertenceAoFiltro(registro, filtros, campoData))
-    .filter((registro) => {
-      const variedade = nomeCanonicamenteNormalizado(registro.variedade);
-      return variedade && !isCrisantemo(variedade) && !isVariedadeFixa(variedade) && !isVariedadeGirassol(variedade);
-    });
-}
-
-export function construirAnaliseColheita(colheitas = [], descartes = [], filtros, plantios = []) {
-  const colheitasFiltradas = colheitas
-    .filter((registro) => pertenceAoFiltro(registro, filtros, "data_colheita"))
-    .filter((registro) => isCrisantemo(registro.variedade));
-
-  const descartesFiltrados = descartes
-    .filter((registro) => pertenceAoFiltro(registro, filtros, "data_descarte"))
-    .filter((registro) => isCrisantemo(registro.variedade));
-
-  const porVariedade = consolidarVariedades(colheitasFiltradas, descartesFiltrados, plantios);
-  const porMes = consolidarPorMes(colheitasFiltradas, descartesFiltrados, filtros.variedade);
-  const porDiaSemana = consolidarDiasSemana(colheitasFiltradas);
-
-  const hastes_colhidas = colheitasFiltradas.reduce((soma, registro) => soma + getHastesColheita(registro), 0);
-  const hastes_descartadas = descartesFiltrados.reduce((soma, registro) => soma + numeroSeguro(registro.quantidade), 0);
-  const cestos = colheitasFiltradas.reduce((soma, registro) => soma + numeroSeguro(registro.cestos), 0);
-  const area_m2 = new Set(colheitasFiltradas.map(chaveCanteiro).filter(Boolean)).size * AREA_M2_POR_CANTEIRO;
-  const total_processado = hastes_colhidas + hastes_descartadas;
-
-  const colheitasNaoClassificadas = registrosNaoClassificados(colheitas, "data_colheita", filtros);
-  const descartesNaoClassificados = registrosNaoClassificados(descartes, "data_descarte", filtros);
-
-  return {
-    filtros,
-    resumo: {
-      hastes_colhidas,
-      hastes_descartadas,
-      cestos,
-      area_m2: Number(area_m2.toFixed(2)),
-      produtividade_m2: area_m2 > 0 ? Number((hastes_colhidas / area_m2).toFixed(2)) : 0,
-      aproveitamento_pct: total_processado > 0 ? Number(((hastes_colhidas / total_processado) * 100).toFixed(2)) : 0,
-      descarte_pct: total_processado > 0 ? Number(((hastes_descartadas / total_processado) * 100).toFixed(2)) : 0,
-      registros_colheita: colheitasFiltradas.length,
-      registros_descarte: descartesFiltrados.length,
-    },
-    porVariedade,
-    porMes,
-    porDiaSemana,
-    bases: {
-      colheitas: colheitasFiltradas,
-      descartes: descartesFiltrados,
-    },
-    validacoes: {
-      colheitas_nao_classificadas: colheitasNaoClassificadas,
-      descartes_nao_classificados: descartesNaoClassificados,
-    },
+    filtradas.forEach((r) => inserir(r, "colheitas"));
+    descartados.forEach((r) => inserir(r, "descartes"));
+    return [...grupos].map(([chave, grupo]) => ({ chave, ...resumirGrupo(grupo.colheitas, grupo.descartes), ...completar(grupo) }));
   };
+  const porVariedade = agrupar((r) => `${metadados.cultura(r)}|${chaveNome(r.variedade)}`, (grupo) => ({
+    variedade: nomeCanonicamenteNormalizado(grupo.primeiro.variedade), cultura: metadados.cultura(grupo.primeiro),
+    semanas: new Set(grupo.colheitas.map((r) => metadados.data(r.data_colheita).semanaISO)).size,
+  })).sort((a, b) => a.variedade.localeCompare(b.variedade, "pt-BR"));
+  const resumo = resumirGrupo(filtradas, descartados);
+  const porMes = MESES_PT_BR.map((mes, i) => ({ mes_numero: i + 1, mes, ...resumirGrupo(filtradas.filter((r) => metadados.data(r.data_colheita).mes === i), descartados.filter((r) => metadados.data(r.data_descarte).mes === i)) }))
+    .map((r) => ({ ...r, participacao_anual_pct: resumo.hastes_colhidas > 0 ? r.hastes_colhidas / resumo.hastes_colhidas * 100 : 0 }));
+  const porSemana = agrupar((r) => metadados.semanaISO(r.data_colheita || r.data_descarte)).map((r) => ({ ...r, semana: r.chave })).sort((a, b) => a.chave.localeCompare(b.chave));
+  const porOrigem = agrupar((r) => `${origemRegistro(r)}|${metadados.cultura(r)}|${chaveNome(r.variedade)}`, (grupo) => ({
+    origem: origemRegistro(grupo.primeiro), cultura: metadados.cultura(grupo.primeiro), variedade: nomeCanonicamenteNormalizado(grupo.primeiro.variedade),
+  }));
+  const porDiaSemana = DIAS_SEMANA.map((dia) => ({ ...dia, ...resumirGrupo(filtradas.filter((r) => metadados.data(r.data_colheita).diaSemana === dia.numero), []), registros: filtradas.filter((r) => metadados.data(r.data_colheita).diaSemana === dia.numero).length }));
+  const ciclosDisponiveis = [...new Map(colheitasPeriodo.map(resolverCiclo).filter(Boolean).map((c) => [c.id, c])).values()];
+  return { filtros, resumo, porVariedade, porMes, porSemana, porOrigem, porDiaSemana, ciclosDisponiveis,
+    bases: { colheitas: filtradas, descartes: descartados, plantios: lista(plantios).filter((p) => ciclosDisponiveis.some((c) => c.local === chaveCanteiro(p) && c.data_plantio === p.data_plantio)) },
+    validacoes: { colheitas_nao_classificadas: colheitasPeriodo.filter((r) => metadados.cultura(r) === "nao_classificada"), descartes_nao_classificados: descartesPeriodo.filter((r) => metadados.cultura(r) === "nao_classificada"),
+      colheitas_sem_plantio: filtradas.filter((r) => comCiclo(r) && !resolverCiclo(r)),
+      datas_invalidas: [...lista(colheitas).filter((r) => !dataValida(r.data_colheita)).map((r) => ({ ...r, tipo: "Colheita" })), ...lista(descartes).filter((r) => !dataValida(r.data_descarte)).map((r) => ({ ...r, tipo: "Descarte" }))] } };
 }
-
-export function formatarNumero(numero, casas = 0) {
-  return Number(numero || 0).toLocaleString("pt-BR", {
-    minimumFractionDigits: casas,
-    maximumFractionDigits: casas,
-  });
-}
-
-export function formatarPercentual(numero) {
-  return `${formatarNumero(numero, 1)}%`;
-}
+export function formatarNumero(numero, casas = 0) { return Number(numero || 0).toLocaleString("pt-BR", { minimumFractionDigits: casas, maximumFractionDigits: casas }); }
+export function formatarPercentual(numero) { return numero == null ? "—" : `${formatarNumero(numero, 1)}%`; }

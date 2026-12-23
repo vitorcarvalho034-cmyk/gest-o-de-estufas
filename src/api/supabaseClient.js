@@ -89,6 +89,39 @@ async function withCacheFallback(cacheKey, queryFn) {
 
 // ─── APIs ─────────────────────────────────────────────────────────────────────
 
+const statusLeituras = new Map();
+export function obterStatusLeitura(chave) { return statusLeituras.get(chave) || null; }
+
+async function listarCompleto(tabela, campoData, ano = null) {
+  const chave = `cache_${tabela}_completo_${ano ?? 'todos'}`;
+  const cached = cacheGetAny(chave);
+  const usarCache = (motivo) => {
+    if (!Array.isArray(cached)) throw new Error(`Sem base completa salva de ${tabela}. Conecte-se para carregar os dados antes de consultar offline.`);
+    statusLeituras.set(chave, { origem: 'cache', motivo });
+    return cached;
+  };
+  if (!navigator.onLine) return usarCache('offline');
+  try {
+    const registros = [];
+    const tamanho = 500;
+    for (let inicio = 0; ; inicio += tamanho) {
+      let query = supabase.from(tabela).select('*');
+      if (ano != null) query = query.gte(campoData, `${ano}-01-01`).lte(campoData, `${ano}-12-31`);
+      const { data, error } = await query.order(campoData, { ascending: false }).order('id', { ascending: false }).range(inicio, inicio + tamanho - 1);
+      if (error) throw error;
+      if (!Array.isArray(data)) throw new Error(`Resposta inválida de ${tabela}`);
+      registros.push(...data);
+      if (data.length < tamanho) break;
+    }
+    cacheSet(chave, registros);
+    statusLeituras.set(chave, { origem: 'servidor', quantidade: registros.length });
+    return registros;
+  } catch (erro) {
+    if (Array.isArray(cached)) return usarCache('falha_conexao');
+    throw erro;
+  }
+}
+
 export const canteirosAPI = {
   list: async () => {
     return withCacheFallback('cache_canteiros', async () => {
@@ -139,6 +172,7 @@ export const canteirosAPI = {
 };
 
 export const plantiosAPI = {
+  listAll: async () => listarCompleto('plantios', 'data_plantio'),
   list: async (limit = 500) => {
     return withCacheFallback(`cache_plantios_${limit}`, async () => {
       const { data, error } = await supabase
@@ -159,26 +193,20 @@ export const plantiosAPI = {
     const payload = normalizarDadosVariedade(data);
     const { data: result, error } = await supabase.from('plantios').insert([payload]).select().single();
     if (error) throw error;
-    localStorage.removeItem('cache_plantios_500');
-    localStorage.removeItem('cache_plantios_200');
-    localStorage.removeItem('cache_plantios_1000');
+    Object.keys(localStorage).filter(k => k.startsWith('cache_plantios')).forEach(k => localStorage.removeItem(k));
     return result;
   },
   update: async (id, data) => {
     const payload = normalizarDadosVariedade(data);
     const { data: result, error } = await supabase.from('plantios').update(payload).eq('id', id).select().single();
     if (error) throw error;
-    localStorage.removeItem('cache_plantios_500');
-    localStorage.removeItem('cache_plantios_200');
-    localStorage.removeItem('cache_plantios_1000');
+    Object.keys(localStorage).filter(k => k.startsWith('cache_plantios')).forEach(k => localStorage.removeItem(k));
     return result;
   },
   delete: async (id) => {
     const { error } = await supabase.from('plantios').delete().eq('id', id);
     if (error) throw error;
-    localStorage.removeItem('cache_plantios_500');
-    localStorage.removeItem('cache_plantios_200');
-    localStorage.removeItem('cache_plantios_1000');
+    Object.keys(localStorage).filter(k => k.startsWith('cache_plantios')).forEach(k => localStorage.removeItem(k));
     return true;
   },
   // Busca direta ao banco por semana — usada para reimprimir croqui sem limite
@@ -215,6 +243,7 @@ export const plantiosAPI = {
 };
 
 export const colheitasAPI = {
+  listAll: async () => (await listarCompleto('colheitas', 'data_colheita')).map(normalizarColheitaParaLeitura),
   list: async (limit = 500) => {
     const data = await withCacheFallback(`cache_colheitas_${limit}`, async () => {
       const { data: result, error } = await supabase
@@ -253,53 +282,13 @@ export const colheitasAPI = {
     Object.keys(localStorage).filter(k => k.startsWith('cache_colheitas')).forEach(k => localStorage.removeItem(k));
     return true;
   },
-  // Busca anual direta, paginada e sem cache: relatórios não podem mostrar dados silenciosamente incompletos.
-  listByAno: async (ano) => {
-    const inicio = `${ano}-01-01`;
-    const fim = `${ano}-12-31`;
-    const tamanhoPagina = 1000;
-    const registros = [];
-
-    for (let inicioPagina = 0; ; inicioPagina += tamanhoPagina) {
-      const { data: pagina, error } = await supabase
-        .from('colheitas')
-        .select('*')
-        .gte('data_colheita', inicio)
-        .lte('data_colheita', fim)
-        .order('data_colheita', { ascending: false })
-        .order('id', { ascending: false })
-        .range(inicioPagina, inicioPagina + tamanhoPagina - 1);
-      if (error) throw error;
-      registros.push(...(pagina || []));
-      if (!pagina || pagina.length < tamanhoPagina) break;
-    }
-    return registros.map(normalizarColheitaParaLeitura);
-  },
+  // O cache é salvo somente após a leitura de todas as páginas.
+  listByAno: async (ano) => (await listarCompleto('colheitas', 'data_colheita', ano)).map(normalizarColheitaParaLeitura),
 };
 
 export const descartesAPI = {
-  // Busca anual direta e paginada para análises e exportações completas.
-  listByAno: async (ano) => {
-    const inicio = `${ano}-01-01`;
-    const fim = `${ano}-12-31`;
-    const tamanhoPagina = 1000;
-    const registros = [];
-
-    for (let inicioPagina = 0; ; inicioPagina += tamanhoPagina) {
-      const { data: pagina, error } = await supabase
-        .from('descartes')
-        .select('*')
-        .gte('data_descarte', inicio)
-        .lte('data_descarte', fim)
-        .order('data_descarte', { ascending: false })
-        .order('id', { ascending: false })
-        .range(inicioPagina, inicioPagina + tamanhoPagina - 1);
-      if (error) throw error;
-      registros.push(...(pagina || []));
-      if (!pagina || pagina.length < tamanhoPagina) break;
-    }
-    return registros;
-  },
+  listAll: async () => listarCompleto('descartes', 'data_descarte'),
+  listByAno: async (ano) => listarCompleto('descartes', 'data_descarte', ano),
   list: async (limit = 500) => {
     return withCacheFallback(`cache_descartes_${limit}`, async () => {
       const { data, error } = await supabase

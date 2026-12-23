@@ -1,5 +1,5 @@
 import { Outlet, Link, useLocation } from "react-router-dom";
-import { LayoutDashboard, Warehouse, Sprout, Scissors, Trash2, BarChart3, CalendarClock, Menu, History, RefreshCw, ClipboardList, ListChecks, FileSpreadsheet } from "lucide-react";
+import { LayoutDashboard, Warehouse, Sprout, Scissors, Trash2, CalendarClock, Menu, History, RefreshCw, ClipboardList, ListChecks, FileSpreadsheet, MapPinned } from "lucide-react";
 import { useState } from "react";
 import OfflineBanner from "./OfflineBanner";
 import PwaInstallPrompt from "./PwaInstallPrompt";
@@ -13,11 +13,11 @@ const navItems = [
   { path: "/plano-separacao", label: "Plano de Separação", icon: ListChecks },
   { path: "/descarte", label: "Descarte", icon: Trash2 },
   { path: "/previsao", label: "Previsão", icon: CalendarClock },
-  { path: "/produtividade", label: "Produtividade", icon: BarChart3 },
-  { path: "/dados-colheita", label: "Dados de Colheita", icon: FileSpreadsheet },
+  { path: "/dados-colheita", label: "Colheita e Produtividade", icon: FileSpreadsheet },
   { path: "/historico", label: "Histórico", icon: History },
   { path: "/ciclos", label: "Ciclos", icon: RefreshCw },
   { path: "/pautas", label: "Pautas", icon: ClipboardList },
+  { path: "/area-5", label: "Área 5", icon: MapPinned },
 ];
 
 // Itens que aparecem na barra inferior do mobile (os mais usados)

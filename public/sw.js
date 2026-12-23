@@ -2,7 +2,7 @@
 // Guarda o app-shell e os assets estáticos já carregados para o aplicativo
 // continuar abrindo quando o celular estiver sem sinal ou Wi-Fi.
 const CACHE_NAME = 'flores-da-terra-shell-v2';
-const APP_SHELL = ['/'];
+const APP_SHELL = ['/', '/area5-mapa-referencia.webp'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

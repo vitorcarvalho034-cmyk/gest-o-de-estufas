@@ -1,0 +1,21 @@
+import assert from 'node:assert/strict';
+import { supabase, plantiosAPI, colheitasAPI, descartesAPI, obterStatusLeitura } from '../src/api/supabaseClient.js';
+const store = new Map();
+globalThis.localStorage = { getItem:k=>store.get(k)??null, setItem:(k,v)=>store.set(k,v), removeItem:k=>store.delete(k) };
+Object.defineProperty(globalThis,'navigator',{value:{onLine:true},configurable:true});
+let rows = Array.from({length:1201},(_,i)=>({id:String(i),data_plantio:'2026-01-01',data_colheita:'2026-01-01',cestos:1,destino:'Barracão'}));
+let calls=0,failAt=-1;
+supabase.from = () => {
+ const query={select:()=>query,gte:()=>query,lte:()=>query,order:()=>query,range:async(a,b)=>{calls++;return calls===failAt?{data:null,error:new Error('Falha simulada')}:{data:rows.slice(a,b+1),error:null};}};
+ return query;
+};
+const complete=await plantiosAPI.listAll();
+assert.equal(complete.length,1201);assert.equal(calls,3);assert.equal(JSON.parse(store.get('cache_plantios_completo_todos')).data.length,1201);
+console.log('OK paginação em três páginas, sem corte de 1000 registros');
+navigator.onLine=false;assert.equal((await plantiosAPI.listAll()).length,1201);assert.equal(obterStatusLeitura('cache_plantios_completo_todos').origem,'cache');console.log('OK base completa disponível offline');
+await assert.rejects(()=>descartesAPI.listByAno(2026),/Sem base completa/);console.log('OK offline sem cache não se transforma em relatório zerado');
+navigator.onLine=true;calls=0;failAt=2;
+await assert.rejects(()=>colheitasAPI.listByAno(2026),/Falha simulada/);assert.equal(store.has('cache_colheitas_completo_2026'),false);console.log('OK falha parcial não salva cache incompleto');
+failAt=-1;calls=0;const harvested=await colheitasAPI.listByAno(2026);assert.equal(harvested.length,1201);assert.equal(harvested[0].hastes,50);console.log('OK dados legados convertidos em hastes na leitura anual');
+calls=0;failAt=1;assert.equal((await colheitasAPI.listByAno(2026)).length,1201);assert.equal(obterStatusLeitura('cache_colheitas_completo_2026').motivo,'falha_conexao');console.log('OK fallback sinaliza cache de última leitura completa');
+console.log('6 testes de leitura passaram. Supabase simulado; nenhuma chamada de rede.');
