@@ -13,6 +13,20 @@ const all = construirAnaliseColheita(colheitas,descartes,{ano:2026},plantios);
 const cris = all.porVariedade.find(r=>r.variedade==='Calimero Pink');
 check('Girassol Área 5 mantém cultura Girassol',()=>assert.equal(classificarCultura(colheitas[5]),'girassol'));
 check('Área 5 folhagem e flores contínuas reconhecidas',()=>{assert.equal(classificarCultura(colheitas[6]),'folhagens');assert.equal(classificarCultura('Macarron Blue'),'statice');assert.equal(classificarCultura('Klara Skylight'),'limonium');});
+check('Zembla Green e Dutchmaster confirmadas são crisântemos, incluindo aliases',()=>{
+  for (const nome of ['Zembla Green','ZEMBLA GREEN','zembla green','ZEMBLA GREEN N','Dutchmaster','DUTCHMASTER','dutchmaster','DUTSMASTER','DUTCHAMASTER','DUTCHUMASTER','DTCHUMASTER']) assert.equal(classificarCultura(nome),'crisantemo',nome);
+});
+check('Macarron continua flor fixa e nomes desconhecidos não viram crisântemo',()=>{
+  for (const nome of ['Macarron Pink','Macarron Scarlat','Macarron Deep Blue','Macarron White','Macarron Rose','Macarron Blue']) assert.equal(classificarCultura(nome),'statice',nome);
+  assert.equal(classificarCultura('Nome desconhecido'),'nao_classificada');
+});
+check('Semana 53 inclui as duas confirmações no crisântemo sem somar a Macarron',()=>{
+  const previsoes = [{semana:53,ano:2026,variedade:'Vespa White',pressas_previstas:24500},{semana:53,ano:2026,variedade:'Zembla Green',pressas_previstas:1500},{semana:53,ano:2026,variedade:'DUTCHMASTER',pressas_previstas:1800},{semana:53,ano:2026,variedade:'MACARRON WHITE',pressas_previstas:6000}];
+  const soma = (itens) => itens.reduce((s,p)=>s+Number(p.hastes_previstas??p.pressas_previstas),0);
+  assert.equal(soma(previsoes),33800);
+  assert.equal(soma(previsoes.filter(p=>classificarCultura(p)==='crisantemo')),27800);
+  assert.equal(soma(previsoes.filter(p=>classificarCultura(p)==='statice')),6000);
+});
 check('Alias consolidado sem apagar registro',()=>assert.equal(all.porVariedade.filter(r=>r.variedade==='Calimero Pink').length,1));
 check('Nova variedade impede associar ciclo histórico errado',()=>assert.equal(all.validacoes.colheitas_sem_plantio[0].id,'h3'));
 check('Área rateada e novo ciclo contado novamente',()=>assert.ok(Math.abs(cris.area_m2 - AREA_M2_POR_CANTEIRO*1.5)<1e-9));

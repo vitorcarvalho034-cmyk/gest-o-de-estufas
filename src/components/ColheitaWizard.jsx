@@ -1,5 +1,5 @@
-import { useState, useEffect } from "react";
-import { colheitasAPI, descartesAPI, canteirosAPI } from "@/api/supabaseClient";
+import { useState, useEffect, useRef } from "react";
+import { colheitasAPI, descartesAPI, canteirosAPI, obterStatusLeitura } from "@/api/supabaseClient";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -7,6 +7,8 @@ import { Label } from "@/components/ui/label";
 import { Scissors, ChevronRight, ChevronLeft, Check, MapPin, Leaf, Package, Calendar, Trash2, Plus, AlertTriangle, Bug, Scale, MoreHorizontal, Pencil } from "lucide-react";
 import { toast } from "sonner";
 import moment from "moment";
+import { dataLocalHoje, dataCivilValida } from "@/lib/calendarioISO";
+import { getHastesColheita, getHastesPorCesto } from "@/lib/colheitaHastes";
 import { getVaosArray } from "@/lib/estufasConfig";
 import { enqueue } from "@/lib/offlineQueue";
 import { isVariedadeFixa, isVariedadeGirassol } from "@/lib/coresVariedades";
@@ -228,7 +230,7 @@ function StepColheita({ form, onChange }) {
   const totalCestos = (parseInt(form.cestos) || 0) * hastesPorCesto;
   const totalMacos = (parseInt(form.macos) || 0) * hastesPorMaco;
   const totalAvulsas = parseInt(form.hastes_avulsas) || 0;
-  const total = totalCestos + totalMacos + totalAvulsas;
+  const total = totalCestos + totalMacos + totalAvulsas + (form.hastes_residuais || 0);
 
   return (
     <div className="space-y-4">
@@ -332,6 +334,7 @@ function StepColheita({ form, onChange }) {
             </div>
           </div>
 
+          {form.hastes_residuais > 0 && <p className="text-xs text-muted-foreground">{form.hastes_residuais} hastes já salvas de maços serão preservadas.</p>}
           {total > 0 && (
             <div className="bg-primary/5 border-2 border-primary/20 rounded-2xl p-5 text-center">
               <p className="text-xs text-muted-foreground uppercase tracking-wider mb-1">Total</p>
@@ -367,7 +370,7 @@ function StepConfirm({ form, onChange, isEditing }) {
   const total =
     (parseInt(form.cestos) || 0) * hastesPorCesto +
     (parseInt(form.macos) || 0) * hastesPorMaco +
-    (parseInt(form.hastes_avulsas) || 0);
+    (parseInt(form.hastes_avulsas) || 0) + (form.hastes_residuais || 0);
 
   return (
     <div className="space-y-4">
@@ -402,6 +405,7 @@ function StepConfirm({ form, onChange, isEditing }) {
             <span className="font-semibold">{form.hastes_avulsas} hastes</span>
           </div>
         )}
+        {form.hastes_residuais > 0 && <p className="text-xs text-muted-foreground">{form.hastes_residuais} hastes já salvas de maços serão preservadas.</p>}
         <div className="h-px bg-border" />
         <div className="flex items-center justify-between">
           <span className="text-muted-foreground text-sm">Total hastes</span>
@@ -416,6 +420,7 @@ function StepConfirm({ form, onChange, isEditing }) {
           onChange={(e) => onChange("data_colheita", e.target.value)}
           className="mt-1.5 h-11 text-base"
         />
+        {!dataCivilValida(form.data_colheita) && <p role="alert" className="text-xs text-red-600 mt-1">Informe uma data de colheita válida.</p>}
       </div>
 
       {/* Descarte opcional - só para novas colheitas */}
@@ -496,13 +501,18 @@ export default function ColheitaWizard({ open, onClose, onSaved, editingColheita
   const [variedades, setVariedades] = useState([]);
   const [form, setForm] = useState({
     estufa: "", lado: "", vao: "", canteiro: "",
-    variedade: "", destino: "", cestos: "", macos: "", hastes_avulsas: "", modo: "cestos",
-    data_colheita: new Date().toISOString().split("T")[0],
+    variedade: "", destino: "", cestos: "", macos: "", hastes_avulsas: "", hastes_residuais: 0, modo: "cestos",
+    data_colheita: dataLocalHoje(),
     descarte_motivo: "", descarte_quantidade: "", descarte_observacao: "",
   });
 
+  const [avisoVariedades, setAvisoVariedades] = useState("");
+  const salvandoRef = useRef(false);
+  const progressoSalvar = useRef({ colheita: false, descarte: false });
+
   // Preencher form ao editar
   useEffect(() => {
+    progressoSalvar.current = { colheita: false, descarte: false };
     if (editingColheita) {
       setForm({
         estufa: String(editingColheita.estufa || ""),
@@ -513,17 +523,23 @@ export default function ColheitaWizard({ open, onClose, onSaved, editingColheita
         destino: editingColheita.destino || "",
         cestos: String(editingColheita.cestos || ""),
         macos: String(editingColheita.macos || ""),
+        // Sem coluna macos, o saldo de hastes já salvo é a única fonte segura.
+        hastes_residuais: editingColheita.macos == null ? Math.max(0,
+          getHastesColheita(editingColheita) -
+          (parseInt(editingColheita.cestos) || 0) * getHastesPorCesto(editingColheita) -
+          (parseInt(editingColheita.hastes_avulsas) || 0)
+        ) : 0,
         hastes_avulsas: String(editingColheita.hastes_avulsas || ""),
         modo: "cestos",
-        data_colheita: editingColheita.data_colheita || new Date().toISOString().split("T")[0],
+        data_colheita: editingColheita.data_colheita || dataLocalHoje(),
         descarte_motivo: "", descarte_quantidade: "", descarte_observacao: "",
       });
       setStep(0);
     } else {
       setForm({
         estufa: "", lado: "", vao: "", canteiro: "",
-        variedade: "", destino: "", cestos: "", macos: "", hastes_avulsas: "", modo: "cestos",
-        data_colheita: new Date().toISOString().split("T")[0],
+        variedade: "", destino: "", cestos: "", macos: "", hastes_avulsas: "", hastes_residuais: 0, modo: "cestos",
+        data_colheita: dataLocalHoje(),
         descarte_motivo: "", descarte_quantidade: "", descarte_observacao: "",
       });
       setStep(0);
@@ -531,20 +547,31 @@ export default function ColheitaWizard({ open, onClose, onSaved, editingColheita
   }, [editingColheita, open]);
 
   useEffect(() => {
-    if (form.estufa && form.lado && form.vao && form.canteiro) {
+    let ativo = true;
+    setVariedades([]);
+    setAvisoVariedades("");
+    if (open && form.estufa && form.lado && form.vao && form.canteiro) {
       canteirosAPI.list().then((list) => {
-        const found = list.find(c => 
-          c.estufa === parseInt(form.estufa) && 
-          c.lado === form.lado && 
-          c.vao === parseInt(form.vao) && 
-          c.numero === parseInt(form.canteiro)
+        if (!ativo) return;
+        const status = obterStatusLeitura("cache_canteiros");
+        if (!Array.isArray(list) || status?.origem === "indisponivel") throw new Error("Sugestões indisponíveis");
+        const found = list.find(c =>
+          c.estufa === parseInt(form.estufa) && c.lado === form.lado &&
+          c.vao === parseInt(form.vao) && c.numero === parseInt(form.canteiro)
         );
-        setVariedades(found?.variedades?.map((v) => v.nome || v.variedade) || []);
+        setVariedades(found?.variedades?.map(v => v.nome || v.variedade).filter(Boolean) || []);
+        if (status?.origem === "cache") setAvisoVariedades("Sugestões em cache; podem estar desatualizadas. A entrada manual continua disponível.");
+      }).catch(() => {
+        if (!ativo) return;
+        setVariedades([]);
+        setAvisoVariedades("Não foi possível carregar sugestões. Digite a variedade manualmente.");
       });
     }
-  }, [form.estufa, form.lado, form.vao, form.canteiro]);
+    return () => { ativo = false; };
+  }, [open, form.estufa, form.lado, form.vao, form.canteiro]);
 
   function updateForm(field, value) {
+    if (salvandoRef.current) return;
     if (field === "estufa") setForm((f) => ({ ...f, estufa: value, lado: "", vao: "", canteiro: "", variedade: "", destino: "" }));
     else if (field === "lado") setForm((f) => ({ ...f, lado: value, vao: "", canteiro: "", variedade: "", destino: "" }));
     else if (field === "vao") setForm((f) => ({ ...f, vao: value, canteiro: "", variedade: "", destino: "" }));
@@ -565,12 +592,18 @@ export default function ColheitaWizard({ open, onClose, onSaved, editingColheita
     if (step === 2) {
       const destinoFixo = getDestinoFixo(form.variedade);
       if (!destinoFixo && !form.destino) return false;
-      return parseInt(form.cestos) > 0 || parseInt(form.macos) > 0 || parseInt(form.hastes_avulsas) > 0;
+      return parseInt(form.cestos) > 0 || parseInt(form.macos) > 0 || parseInt(form.hastes_avulsas) > 0 || form.hastes_residuais > 0;
     }
     return true;
   }
 
   async function handleSave() {
+    if (salvandoRef.current) return;
+    if (!dataCivilValida(form.data_colheita)) {
+      toast.error("Informe uma data de colheita válida (AAAA-MM-DD).");
+      return;
+    }
+    salvandoRef.current = true;
     setSaving(true);
     try {
       const destinoFixo = getDestinoFixo(form.variedade);
@@ -581,7 +614,7 @@ export default function ColheitaWizard({ open, onClose, onSaved, editingColheita
       const hastes =
         (parseInt(form.cestos) || 0) * hastesPorCestoFinal +
         (parseInt(form.macos) || 0) * hastesPorMaco +
-        hastesAvulsas;
+        hastesAvulsas + (form.hastes_residuais || 0);
       const cestos = parseInt(form.cestos) || 0;
       const colheitaData = {
         estufa: parseInt(form.estufa), lado: form.lado,
@@ -614,31 +647,38 @@ export default function ColheitaWizard({ open, onClose, onSaved, editingColheita
         const qtyLabel = parts.join(" + ") || "0 cestos";
         const descarteMsg = descarteData ? ` · ${form.descarte_quantidade} descartadas` : "";
 
-        const offline = !navigator.onLine;
-        if (offline) {
-          // Sem internet: enfileira para sync posterior
-          enqueue('Colheita', colheitaData);
-          if (descarteData) enqueue('Descarte', descarteData);
-          window.dispatchEvent(new Event('offline-queue-updated'));
-          toast.success(`📴 ${qtyLabel} salvo offline — será sincronizado quando houver conexão`);
-        } else {
-          // Online: tenta salvar direto; se falhar, enfileira e dispara sync
-          try {
-            await colheitasAPI.create(colheitaData);
-            if (descarteData) await descartesAPI.create(descarteData);
-            toast.success(`✂️ ${qtyLabel} registrados — ${hastes} hastes${descarteMsg}`);
-          } catch (netErr) {
-            // Falha de rede mesmo estando online: enfileira e tenta sync
-            enqueue('Colheita', colheitaData);
-            if (descarteData) enqueue('Descarte', descarteData);
-            window.dispatchEvent(new Event('offline-queue-updated'));
-            toast.warning(`⚠️ ${qtyLabel} salvos na fila — sincronizando...`);
+        let pendente = false;
+        // A confirmação de uma entidade nunca depende do sucesso da outra.
+        if (!progressoSalvar.current.colheita) {
+          if (!navigator.onLine) {
+            enqueue("Colheita", colheitaData);
+            pendente = true;
+          } else {
+            try { await colheitasAPI.create(colheitaData); }
+            catch { enqueue("Colheita", colheitaData); pendente = true; }
           }
+          progressoSalvar.current.colheita = true;
+        }
+        if (descarteData && !progressoSalvar.current.descarte) {
+          if (!navigator.onLine) {
+            enqueue("Descarte", descarteData);
+            pendente = true;
+          } else {
+            try { await descartesAPI.create(descarteData); }
+            catch { enqueue("Descarte", descarteData); pendente = true; }
+          }
+          progressoSalvar.current.descarte = true;
+        }
+        if (pendente) {
+          window.dispatchEvent(new Event("offline-queue-updated"));
+          toast.warning(`${qtyLabel}: operações pendentes salvas na fila. As já confirmadas não serão reenviadas.`);
+        } else {
+          toast.success(`✂️ ${qtyLabel} registrados — ${hastes} hastes${descarteMsg}`);
         }
       }
 
       if (isEditing) {
-        handleClose();
+        limparEFechar();
       } else {
         // Mantém estufa e lado — limpa apenas vao, canteiro, variedade e quantidades
         setStep(0);
@@ -646,23 +686,32 @@ export default function ColheitaWizard({ open, onClose, onSaved, editingColheita
           ...f,
           vao: "", canteiro: "",
           variedade: "", destino: "",
-          cestos: "", macos: "", hastes_avulsas: "",
+          cestos: "", macos: "", hastes_avulsas: "", hastes_residuais: 0,
           descarte_motivo: "", descarte_quantidade: "", descarte_observacao: "",
-          data_colheita: new Date().toISOString().split("T")[0],
+          data_colheita: dataLocalHoje(),
         }));
         setVariedades([]);
       }
-      onSaved();
+      progressoSalvar.current = { colheita: false, descarte: false };
+      try { await onSaved?.(); }
+      catch { toast.warning("Colheita salva; não foi possível atualizar a visualização."); }
     } catch (error) {
       toast.error(`Erro ao salvar: ${error.message}`);
     } finally {
+      salvandoRef.current = false;
       setSaving(false);
     }
   }
 
   function handleClose() {
+    if (salvandoRef.current) return;
+    limparEFechar();
+  }
+
+  function limparEFechar() {
+    progressoSalvar.current = { colheita: false, descarte: false };
     setStep(0);
-    setForm({ estufa: "", lado: "", vao: "", canteiro: "", variedade: "", destino: "", cestos: "", macos: "", modo: "cestos", data_colheita: new Date().toISOString().split("T")[0], descarte_motivo: "", descarte_quantidade: "", descarte_observacao: "" });
+    setForm({ estufa: "", lado: "", vao: "", canteiro: "", variedade: "", destino: "", cestos: "", macos: "", hastes_avulsas: "", hastes_residuais: 0, modo: "cestos", data_colheita: dataLocalHoje(), descarte_motivo: "", descarte_quantidade: "", descarte_observacao: "" });
     setVariedades([]);
     onClose();
   }
@@ -681,6 +730,7 @@ export default function ColheitaWizard({ open, onClose, onSaved, editingColheita
         </DialogHeader>
 
         <ProgressBar step={step} />
+        {avisoVariedades && step === 1 && <p role="status" className="text-sm text-amber-800">{avisoVariedades}</p>}
 
         <div className="min-h-[200px] max-h-[60vh] overflow-y-auto pr-1">
           {step === 0 && <StepLocal form={form} onChange={updateForm} isEditing={isEditing} />}
@@ -701,7 +751,7 @@ export default function ColheitaWizard({ open, onClose, onSaved, editingColheita
               Próximo <ChevronRight className="w-4 h-4" />
             </Button>
           ) : (
-            <Button onClick={handleSave} disabled={saving} className="gap-2">
+            <Button onClick={handleSave} disabled={saving || !dataCivilValida(form.data_colheita)} className="gap-2">
               <Check className="w-4 h-4" /> {saving ? "Salvando..." : isEditing ? "Salvar Alterações" : "Confirmar Colheita"}
             </Button>
           )}

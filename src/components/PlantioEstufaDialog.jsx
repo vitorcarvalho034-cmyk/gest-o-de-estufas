@@ -387,7 +387,7 @@ export default function PlantioEstufaDialog({ open, onClose, onSaved, initialPla
   }
 
   async function trocarEstufa(novaEstufa) {
-    if (!modoEdicao || novaEstufa === estufa || saving || loadingCroqui) return;
+    if (!modoEdicao || novaEstufa === estufa || saving || loadingCroqui || operacaoEmCurso.current) return;
     setLoadingCroqui(true);
     try {
       const cants = await lerRegistrosPlantioConfiaveis(supabase, "canteiros", { estufa: novaEstufa });
@@ -405,7 +405,7 @@ export default function PlantioEstufaDialog({ open, onClose, onSaved, initialPla
   }
 
   async function handleCarregarCroqui() {
-    if (!estufa || loadingCroqui) return;
+    if (!estufa || loadingCroqui || saving || operacaoEmCurso.current) return;
     setLoadingCroqui(true);
     try {
       const [plantios, cants] = await Promise.all([
@@ -431,7 +431,7 @@ export default function PlantioEstufaDialog({ open, onClose, onSaved, initialPla
   }
 
   async function handleCroquiEmBranco() {
-    if (!estufa || loadingCroqui) return;
+    if (!estufa || loadingCroqui || saving || operacaoEmCurso.current) return;
     setLoadingCroqui(true);
     try {
       const cants = await lerRegistrosPlantioConfiaveis(supabase, "canteiros", { estufa });
@@ -589,7 +589,8 @@ Os registros serão atualizados com os mesmos IDs; nenhum plantio histórico ser
                   {[1, 2, 3, 4].map((n) => (
                     <button
                       key={n}
-                      onClick={() => setEstufa(n)}
+                      disabled={saving || loadingCroqui}
+                      onClick={() => { if (!saving && !loadingCroqui && !operacaoEmCurso.current) setEstufa(n); }}
                       className={`rounded-xl border-2 py-5 text-center font-bold text-xl transition-all ${
                         estufa === n
                           ? "border-primary bg-primary/10 text-primary shadow-sm"
@@ -607,14 +608,14 @@ Os registros serão atualizados com os mesmos IDs; nenhum plantio histórico ser
                 <Button
                   variant="outline"
                   onClick={() => { if (estufa) handleCroquiEmBranco(); else toast.error("Selecione uma estufa"); }}
-                  disabled={!estufa || loadingCroqui}
+                  disabled={!estufa || saving || loadingCroqui}
                   className="gap-2"
                 >
                   <RotateCcw className="w-4 h-4" /> Croqui em Branco
                 </Button>
                 <Button
                   onClick={() => { if (estufa) handleCarregarCroqui(); else toast.error("Selecione uma estufa"); }}
-                  disabled={!estufa || loadingCroqui}
+                  disabled={!estufa || saving || loadingCroqui}
                   className="gap-2"
                 >
                   <ClipboardList className="w-4 h-4" />
@@ -672,6 +673,7 @@ Os registros serão atualizados com os mesmos IDs; nenhum plantio histórico ser
                         <button
                           key={numero}
                           type="button"
+                          disabled={saving || loadingCroqui}
                           onClick={() => trocarEstufa(numero)}
                           className={`rounded px-1.5 py-0.5 text-[11px] font-bold transition-colors ${estufa === numero ? "bg-primary text-primary-foreground" : "text-amber-800 hover:bg-amber-200"}`}
                         >E{numero}</button>

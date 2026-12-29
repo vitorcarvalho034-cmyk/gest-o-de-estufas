@@ -1,5 +1,11 @@
 import moment from "moment";
 
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (char) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  })[char]);
+}
+
 // ─── Paleta de cores por variedade ───────────────────────────────────────────
 const PALETTE = [
   '#1a56db', '#7e3af2', '#0e9f6e', '#b45309', '#d61f69',
@@ -171,7 +177,7 @@ function gerarHtml(plantios, semana, ano) {
     const items = entries.map(e => {
       const color = varColor(e.variedade);
       const bold  = e.variedade?.toLowerCase().includes('girassol') ? '700' : '600';
-      return `<span class="cant-item" style="color:${color};font-weight:${bold};">${e.variedade} ${Number(e.quantidade).toLocaleString('pt-BR')}</span>`;
+      return `<span class="cant-item" style="color:${color};font-weight:${bold};">${escapeHtml(e.variedade)} ${escapeHtml(Number(e.quantidade).toLocaleString('pt-BR'))}</span>`;
     }).join('');
     return `<td class="td-cant"><div class="cant-inner">${items}</div></td>`;
   }
@@ -187,7 +193,7 @@ function gerarHtml(plantios, semana, ano) {
 
   function renderCLabels(vaos) {
     return vaos.map((v, vi) => {
-      const cells = [1,2,3,4].map(c => `<td class="td-clabel">C${c}</td>`).join('');
+      const cells = [1,2,3,4].map(c => `<td class="td-clabel">C${escapeHtml(c)}</td>`).join('');
       const sep   = vi < vaos.length - 1 ? `<td class="td-sep"></td>` : '';
       return cells + sep;
     }).join('');
@@ -195,7 +201,7 @@ function gerarHtml(plantios, semana, ano) {
 
   function renderVaoRow(vaos, cssClass) {
     return vaos.map((v, vi) => {
-      const h   = `<td colspan="4" class="${cssClass}">VÃO ${String(v).padStart(2,'0')}</td>`;
+      const h   = `<td colspan="4" class="${cssClass}">VÃO ${escapeHtml(String(v).padStart(2,'0'))}</td>`;
       const sep = vi < vaos.length - 1 ? `<td class="td-sep"></td>` : '';
       return h + sep;
     }).join('');
@@ -205,7 +211,7 @@ function gerarHtml(plantios, semana, ano) {
     return vaos.map((v, vi) => {
       const data = vaosMap[v].data
         ? moment(vaosMap[v].data).format('DD/MM/YYYY') : '—';
-      const cell = `<td colspan="4" class="td-data-val">${data}</td>`;
+      const cell = `<td colspan="4" class="td-data-val">${escapeHtml(data)}</td>`;
       const sep  = vi < vaos.length - 1 ? `<td class="td-sep"></td>` : '';
       return cell + sep;
     }).join('');
@@ -239,8 +245,8 @@ function gerarHtml(plantios, semana, ano) {
 
 <!-- SEM -->
 <tr>
-  <td class="td-est" rowspan="9">EST:${String(estufa).padStart(2,'0')}</td>
-  <td colspan="${nCols}" class="td-sem">SEM :${String(semana).padStart(2,'0')}</td>
+  <td class="td-est" rowspan="9">EST:${escapeHtml(String(estufa).padStart(2,'0'))}</td>
+  <td colspan="${nCols}" class="td-sem">SEM :${escapeHtml(String(semana).padStart(2,'0'))}</td>
 </tr>
 
 <!-- VÃO header -->
@@ -300,13 +306,13 @@ function gerarHtml(plantios, semana, ano) {
 <html>
 <head>
   <meta charset="utf-8"/>
-  <title>Croqui de Plantio — SEM ${String(semana).padStart(2,'0')}/${ano}</title>
+  <title>Croqui de Plantio — SEM ${escapeHtml(String(semana).padStart(2,'0'))}/${escapeHtml(ano)}</title>
   <style>${CSS}</style>
 </head>
 <body>
   <button class="print-btn no-print" onclick="window.print()">🖨️ Imprimir</button>
   <div style="text-align:center;font-size:16px;font-weight:bold;margin-bottom:16px;" class="no-print">
-    Croqui de Plantio — SEM ${String(semana).padStart(2,'0')} / ${ano}
+    Croqui de Plantio — SEM ${escapeHtml(String(semana).padStart(2,'0'))} / ${escapeHtml(ano)}
   </div>
   ${estufasHtml}
 </body>
@@ -322,7 +328,7 @@ export function printCroquiFromPlantios(plantios, dataRef, autoprint = true) {
   }
   const m      = moment(dataRef || plantios[0]?.data_plantio);
   const semana = m.isoWeek();
-  const ano    = m.year();
+  const ano    = m.isoWeekYear();
   const html   = gerarHtml(plantios, semana, ano);
 
   const win = window.open('', '_blank');

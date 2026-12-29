@@ -1,5 +1,5 @@
-import { useState, useEffect } from "react";
-import { previsaoColheitaAPI, plantiosAPI, canteirosAPI, pautaSemanaAPI } from "@/api/supabaseClient";
+import { useState, useEffect, useRef } from "react";
+import { previsaoColheitaAPI, plantiosAPI, canteirosAPI, pautaSemanaAPI, obterStatusLeitura } from "@/api/supabaseClient";
 import { VARIEDADES } from "@/lib/variedades";
 import { agruparPorCor, PALETA_CORES, getCorVariedade, normalizarVariedade } from "@/lib/coresVariedades";
 import { CalendarClock, Plus, ChevronLeft, ChevronRight, Trash2, Zap, Clock, Leaf } from "lucide-react";
@@ -13,267 +13,382 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { toast } from "sonner";
 import moment from "moment";
 import { enqueue } from "@/lib/offlineQueue";
+import { inicioSemanaISO, navegarSemanaISO, dataCivilValida } from "@/lib/calendarioISO";
 
 function getCurrentWeek() {
   return moment().isoWeek();
 }
 function getCurrentYear() {
-  return moment().year();
+  return moment().isoWeekYear();
 }
-
 function getWeekDates(week, year) {
-  const start = moment().year(year).isoWeek(week).startOf("isoWeek");
-  const end = start.clone().add(5, "days"); // segunda a sábado
+  const start = inicioSemanaISO(week, year);
+  const end = start.clone().add(5, "days"); // segunda a sábado, sem alterar o intervalo comercial
   return { start: start.format("DD/MM"), end: end.format("DD/MM") };
+}
+function canonizarVariedade(nome) {
+  return typeof nome === "string" ? normalizarVariedade(nome).trim().replace(/\s+/g, " ").toUpperCase() : "";
+}
+function quantidadePrevisao(item) {
+  const quantidade = Number(item.hastes_previstas ?? item.pressas_previstas ?? 0);
+  return Number.isFinite(quantidade) ? quantidade : 0;
+}
+const ANAST_60 = ["fuego", "magnum", "fiebre"];
+function isAnastasia(nome) {
+  return canonizarVariedade(nome).toLowerCase().includes("anastasia");
+}
+function isAnast60(nome) {
+  const lower = canonizarVariedade(nome).toLowerCase();
+  return isAnastasia(nome) && ANAST_60.some(v => lower.includes(v));
+}
+function isAnast80(nome) { return isAnastasia(nome) && !isAnast60(nome); }
+function agruparEstimativas(plantios, semana, ano) {
+  const grouped = new Map();
+  for (const p of plantios) {
+    if (!dataCivilValida(p.data_plantio)) continue;
+    const harvestDate = moment(p.data_plantio, "YYYY-MM-DD", true).add(65, "days");
+    if (harvestDate.isoWeek() !== semana || harvestDate.isoWeekYear() !== ano) continue;
+    const variedade = canonizarVariedade(p.variedade);
+    const quantidade = Number(p.quantidade);
+    if (!variedade || !Number.isFinite(quantidade) || quantidade <= 0) continue;
+    // Preserva a estimativa comercial original: ~0,5 hastes por muda, arredondada por plantio.
+    const hastes = (grouped.get(variedade)?.hastes || 0) + Math.round(quantidade * 0.5);
+    if (Number.isSafeInteger(hastes) && hastes > 0) grouped.set(variedade, { variedade, hastes });
+  }
+  return [...grouped.values()];
+}
+function leituraVazia() { return { dados: [], disponivel: false, loading: true, erro: "", origem: null }; }
+function mercadoKey(s, a) { return `mercado_cestos_${a}_${s}`; }
+function lerMercadoLocal(s, a) {
+  try {
+    const valor = localStorage.getItem(mercadoKey(s, a));
+    if (valor === null || !Number.isFinite(Number(valor)) || Number(valor) < 0) return null;
+    const status = JSON.parse(localStorage.getItem(`${mercadoKey(s, a)}_status`) || "null");
+    // Valores legados sem confirmação registrada continuam locais, não são confirmação compartilhada.
+    return { valor, pendente: status?.pendente !== false };
+  } catch (_) { return null; }
+}
+function salvarMercadoLocal(s, a, valor, pendente) {
+  try {
+    localStorage.setItem(mercadoKey(s, a), String(valor));
+    localStorage.setItem(`${mercadoKey(s, a)}_status`, JSON.stringify({ pendente }));
+    return true;
+  } catch (_) { return false; }
 }
 
 export default function PrevisaoColheita() {
-  const [previsoes, setPrevisoes] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [basesPrevisoes, setBasesPrevisoes] = useState({});
+  const [mercados, setMercados] = useState({});
   const [dialogOpen, setDialogOpen] = useState(false);
-  const [viewMode, setViewMode] = useState("total"); // "total" | "por_estufa"
-  const [cestosMercadoInput, setCestosMercadoInput] = useState("");
-  const [mercadoConfirmado, setMercadoConfirmado] = useState(false);
+  const [viewMode, setViewMode] = useState("total");
   const [variedadesPlantadas, setVariedadesPlantadas] = useState(VARIEDADES);
   const [buscaVariedade, setBuscaVariedade] = useState("");
   const [filtroCor, setFiltroCor] = useState("todas");
   const [canteirosProximos, setCanteirosProximos] = useState([]);
+  const [statusAuxiliar, setStatusAuxiliar] = useState({});
   const [semana, setSemana] = useState(getCurrentWeek());
   const [ano, setAno] = useState(getCurrentYear());
+  const [ocupado, setOcupado] = useState(false);
+  const [salvandoMercado, setSalvandoMercado] = useState(false);
+  const [falhasOperacao, setFalhasOperacao] = useState({});
+  const selecaoRef = useRef("");
+  const tokensRef = useRef({ previsoes: 0, mercado: 0, variedades: 0, canteiros: 0 });
+  const mutacaoRef = useRef(false);
+  const mercadoMutacaoRef = useRef(false);
+  const falhasRef = useRef({});
+  const chaveSemana = `${ano}_${semana}`;
+  selecaoRef.current = chaveSemana;
+  const leitura = basesPrevisoes[chaveSemana] || leituraVazia();
+  const previsoes = leitura.dados;
+  const loading = leitura.loading;
+  const mercado = mercados[chaveSemana] || { valor: "", confirmado: false, pendente: false, loading: true, erro: "" };
+  const cestosMercadoInput = mercado.valor;
+  const mercadoConfirmado = mercado.confirmado;
+  const falhaOperacao = falhasOperacao[chaveSemana];
   const [form, setForm] = useState(() => ({
-    variedade: "",
-    hastes_previstas: "",
+    variedade: "", hastes_previstas: "",
     estufa: (() => {
       try {
-        const valor = localStorage.getItem("previsao_estufa_fixa");
-        return valor ? parseInt(valor, 10) : null;
+        const valor = Number(localStorage.getItem("previsao_estufa_fixa"));
+        return [1, 2, 3, 4].includes(valor) ? valor : null;
       } catch (_) { return null; }
     })(),
     vao: null,
   }));
 
-  function mercadoKey(s, a) { return `mercado_cestos_${a}_${s}`; }
-
-  async function loadPrevisoes() {
+  function iniciarLeitura(tipo, s = semana, a = ano) {
+    return { tipo, numero: ++tokensRef.current[tipo], chave: `${a}_${s}` };
+  }
+  function leituraAtual(token) {
+    return selecaoRef.current === token.chave && tokensRef.current[token.tipo] === token.numero;
+  }
+  function alterarBase(chave, patch) {
+    setBasesPrevisoes(bases => ({ ...bases, [chave]: { ...(bases[chave] || leituraVazia()), ...patch } }));
+  }
+  function alterarMercado(chave, patch) {
+    setMercados(bases => ({ ...bases, [chave]: { valor: "", confirmado: false, pendente: false, loading: false, erro: "", ...(bases[chave] || {}), ...patch } }));
+  }
+  async function loadPrevisoes(s = semana, a = ano) {
+    if (selecaoRef.current !== `${a}_${s}`) return null;
+    const token = iniciarLeitura("previsoes", s, a);
+    alterarBase(token.chave, { loading: true, erro: "" });
     try {
       const data = await previsaoColheitaAPI.list();
-      const filtered = data.filter(p => p.semana === semana && p.ano === ano);
-      setPrevisoes(filtered);
-    } catch (e) {
-      console.warn('loadPrevisoes error:', e);
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  // A lista centralizada é a base, mas também incorporamos variedades novas
-  // já usadas nos plantios/canteiros para que elas apareçam nesta tela.
-  async function loadVariedadesDisponiveis() {
-    try {
-      const [plantios, canteiros] = await Promise.all([
-        plantiosAPI.list(1000),
-        canteirosAPI.list(),
-      ]);
-      const nomes = [...(plantios || []), ...(canteiros || [])]
-        .map((item) => item.variedade || item.variedade_nome || item.nome_variedade)
-        .filter((nome) => typeof nome === "string" && nome.trim())
-        .map((nome) => normalizarVariedade(nome));
-      const unicos = new Map();
-      [...VARIEDADES, ...nomes].forEach((nome) => {
-        const canonico = normalizarVariedade(nome);
-        const chave = canonico.toLowerCase().replace(/\s+/g, " ").trim();
-        if (!unicos.has(chave)) unicos.set(chave, canonico);
-      });
-      setVariedadesPlantadas([...unicos.values()].map((nome) => nome.toUpperCase()).sort((a, b) => a.localeCompare(b, "pt-BR")));
-    } catch (e) {
-      console.warn("loadVariedadesDisponiveis error:", e);
-      setVariedadesPlantadas(VARIEDADES);
-    }
-  }
-
-  async function loadCanteirosProximos() {
-    try {
-    const plantios = await plantiosAPI.list(1000);
-    const hoje = moment();
-    const semanaAtual = hoje.isoWeek();
-    const anoAtual = hoje.year();
-    // Agrupar por canteiro (estufa+lado+vao+canteiro)
-    const canteiroMap = {};
-    plantios.forEach((p) => {
-      const dataColheita = moment(p.data_plantio).add(12, "weeks");
-      const semColheita = dataColheita.isoWeek();
-      const anoColheita = dataColheita.year();
-      const diasAte = dataColheita.diff(hoje, "days");
-      if (diasAte < -7 || diasAte > 90) return; // só mostra -7 a +90 dias
-      const key = `E${p.estufa}-${p.lado}-V${p.vao || p.canteiro}-C${p.canteiro}`;
-      if (!canteiroMap[key] || canteiroMap[key].diasAte > diasAte) {
-        canteiroMap[key] = {
-          key,
-          estufa: p.estufa,
-          lado: p.lado,
-          vao: p.vao || p.canteiro,
-          canteiro: p.canteiro,
-          variedade: p.variedade,
-          data_plantio: p.data_plantio,
-          dataColheita: dataColheita.format("DD/MM/YYYY"),
-          semColheita,
-          anoColheita,
-          diasAte,
-          atrasado: diasAte < 0,
-        };
+      const status = obterStatusLeitura("cache_previsao_500");
+      if (!Array.isArray(data) || status?.origem === "indisponivel" || status?.origem === "erro") {
+        throw new Error("Base de previsões indisponível");
       }
-    });
-    const lista = Object.values(canteiroMap).sort((a, b) => a.diasAte - b.diasAte);
-    setCanteirosProximos(lista);
+      if (!leituraAtual(token)) return null;
+      const filtered = data.filter(p => Number(p.semana) === s && Number(p.ano) === a);
+      const origem = status?.origem || "servidor";
+      alterarBase(token.chave, { dados: filtered, disponivel: true, origem, erro: "" });
+      return { dados: filtered, origem };
     } catch (e) {
-      console.warn('loadCanteirosProximos error:', e);
+      if (leituraAtual(token)) alterarBase(token.chave, { erro: "Não foi possível atualizar as previsões. A última base válida, se disponível, foi mantida." });
+      console.warn("loadPrevisoes error:", e);
+      return null;
+    } finally {
+      if (leituraAtual(token)) alterarBase(token.chave, { loading: false });
     }
   }
 
-  useEffect(() => {
-    setLoading(true);
-    loadPrevisoes();
-    // Carregar valor do mercado do Supabase (compartilhado entre todos os usuários)
-    pautaSemanaAPI.getBySemana(semana, ano).then(pauta => {
-      if (pauta && pauta.cestos_mercado != null) {
-        setCestosMercadoInput(pauta.cestos_mercado.toString());
-        setMercadoConfirmado(true);
+  async function loadMercado(s = semana, a = ano) {
+    if (selecaoRef.current !== `${a}_${s}`) return;
+    const token = iniciarLeitura("mercado", s, a);
+    alterarMercado(token.chave, { loading: true, erro: "" });
+    const local = mercados[token.chave]?.pendente
+      ? { valor: mercados[token.chave].valor, pendente: true }
+      : lerMercadoLocal(s, a);
+    try {
+      if (!navigator.onLine) throw new Error("offline");
+      const pauta = await pautaSemanaAPI.getBySemana(s, a);
+      if (!leituraAtual(token)) return;
+      if (local?.pendente) {
+        alterarMercado(token.chave, { valor: local.valor, confirmado: false, pendente: true, erro: "Valor local pendente de confirmação no servidor. Tente confirmar novamente." });
+      } else if (pauta?.cestos_mercado != null) {
+        alterarMercado(token.chave, { valor: String(pauta.cestos_mercado), confirmado: true, pendente: false });
       } else {
-        // Fallback: tentar localStorage (compatibilidade com dados antigos)
-        const saved = localStorage.getItem(mercadoKey(semana, ano));
-        if (saved !== null) {
-          setCestosMercadoInput(saved);
-          setMercadoConfirmado(true);
-        } else {
-          setCestosMercadoInput("");
-          setMercadoConfirmado(false);
+        alterarMercado(token.chave, { valor: local?.valor ?? "", confirmado: false, pendente: Boolean(local), erro: local ? "Valor local ainda não confirmado no servidor." : "" });
+      }
+    } catch (e) {
+      if (leituraAtual(token)) {
+        alterarMercado(token.chave, { ...(local ? { valor: local.valor, pendente: true } : {}), confirmado: false, erro: "Mercado indisponível no servidor. O valor local foi preservado; tente novamente." });
+      }
+      console.warn("loadMercado error:", e);
+    } finally {
+      if (leituraAtual(token)) alterarMercado(token.chave, { loading: false });
+    }
+  }
+
+  async function loadVariedadesDisponiveis() {
+    const token = iniciarLeitura("variedades");
+    try {
+      const [plantios, canteiros] = await Promise.all([plantiosAPI.listAll(), canteirosAPI.list()]);
+      const statusPlantios = obterStatusLeitura("cache_plantios_completo_todos");
+      const statusCanteiros = obterStatusLeitura("cache_canteiros");
+      if (!Array.isArray(plantios) || !Array.isArray(canteiros)) throw new Error("Resposta inválida");
+      if ([statusPlantios, statusCanteiros].some(status => ["indisponivel", "erro"].includes(status?.origem))) throw new Error("Base indisponível");
+      const nomes = [...plantios, ...canteiros].map(item => item.variedade || item.variedade_nome || item.nome_variedade);
+      const unicos = new Set([...VARIEDADES, ...nomes].map(canonizarVariedade).filter(Boolean));
+      if (!leituraAtual(token)) return;
+      setVariedadesPlantadas([...unicos].sort((a, b) => a.localeCompare(b, "pt-BR")));
+      setStatusAuxiliar(prev => ({ ...prev, variedades: [statusPlantios, statusCanteiros].some(status => status?.origem === "cache") ? "Variedades exibidas a partir do cache; podem estar desatualizadas." : "" }));
+    } catch (e) {
+      if (leituraAtual(token)) setStatusAuxiliar(prev => ({ ...prev, variedades: "Não foi possível atualizar as variedades; sugestões anteriores foram mantidas." }));
+      console.warn("loadVariedadesDisponiveis error:", e);
+    }
+  }
+  async function loadCanteirosProximos() {
+    const token = iniciarLeitura("canteiros");
+    try {
+      const plantios = await plantiosAPI.listAll();
+      const hoje = moment().startOf("day");
+      const canteiroMap = new Map();
+      for (const p of plantios) {
+        if (!dataCivilValida(p.data_plantio)) continue;
+        const dataColheita = moment(p.data_plantio, "YYYY-MM-DD", true).add(12, "weeks");
+        const diasAte = dataColheita.diff(hoje, "days");
+        if (diasAte < -7 || diasAte > 90) continue;
+        const key = `E${p.estufa}-${p.lado}-V${p.vao || p.canteiro}-C${p.canteiro}`;
+        if (!canteiroMap.has(key) || canteiroMap.get(key).diasAte > diasAte) {
+          canteiroMap.set(key, { key, estufa: p.estufa, lado: p.lado, vao: p.vao || p.canteiro,
+            canteiro: p.canteiro, variedade: p.variedade, data_plantio: p.data_plantio,
+            dataColheita: dataColheita.format("DD/MM/YYYY"), semColheita: dataColheita.isoWeek(),
+            anoColheita: dataColheita.isoWeekYear(), diasAte, atrasado: diasAte < 0 });
         }
       }
-    }).catch(() => {
-      const saved = localStorage.getItem(mercadoKey(semana, ano));
-      if (saved !== null) { setCestosMercadoInput(saved); setMercadoConfirmado(true); }
-      else { setCestosMercadoInput(""); setMercadoConfirmado(false); }
-    });
+      if (!leituraAtual(token)) return;
+      setCanteirosProximos([...canteiroMap.values()].sort((a, b) => a.diasAte - b.diasAte));
+      setStatusAuxiliar(prev => ({ ...prev, canteiros: obterStatusLeitura("cache_plantios_completo_todos")?.origem === "cache" ? "Canteiros calculados com plantios em cache; podem estar desatualizados." : "" }));
+    } catch (e) {
+      if (leituraAtual(token)) setStatusAuxiliar(prev => ({ ...prev, canteiros: "Não foi possível atualizar os canteiros próximos; a última lista válida foi mantida." }));
+      console.warn("loadCanteirosProximos error:", e);
+    }
+  }
+  function tentarNovamente() {
+    loadPrevisoes(); loadMercado(); loadCanteirosProximos(); loadVariedadesDisponiveis();
+  }
+  useEffect(() => {
+    tentarNovamente();
+    return () => { for (const tipo of Object.keys(tokensRef.current)) tokensRef.current[tipo]++; };
+    // Cada leitura possui token próprio e verifica a semana/ano antes de publicar seu resultado.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [semana, ano]);
 
-  useEffect(() => {
-    loadCanteirosProximos();
-    loadVariedadesDisponiveis();
-  }, []);
-
   function updateForm(field, value) {
-    setForm((anterior) => ({ ...anterior, [field]: value }));
-    if (field === "estufa") {
-      try {
-        if (value) localStorage.setItem("previsao_estufa_fixa", String(value));
-        else localStorage.removeItem("previsao_estufa_fixa");
-      } catch (_) {}
+    if (mutacaoRef.current) return;
+    setForm(anterior => ({ ...anterior, [field]: value }));
+    if (field === "estufa" && value) {
+      try { localStorage.setItem("previsao_estufa_fixa", String(value)); } catch (_) {}
     }
   }
-
   function navigateWeek(dir) {
-    let newWeek = semana + dir;
-    let newYear = ano;
-    if (newWeek < 1) { newWeek = 52; newYear--; }
-    if (newWeek > 52) { newWeek = 1; newYear++; }
-    setSemana(newWeek);
-    setAno(newYear);
+    if (mutacaoRef.current || mercadoMutacaoRef.current) return;
+    const proxima = navegarSemanaISO(semana, ano, dir);
+    selecaoRef.current = `${proxima.ano}_${proxima.semana}`;
+    setSemana(proxima.semana); setAno(proxima.ano);
   }
-
+  function iniciarOperacao() {
+    if (mutacaoRef.current || falhasRef.current[chaveSemana]) return false;
+    mutacaoRef.current = true; setOcupado(true); return true;
+  }
+  function registrarFalhaOperacao(chave, mensagem) {
+    falhasRef.current[chave] = mensagem;
+    setFalhasOperacao(prev => ({ ...prev, [chave]: mensagem }));
+    toast.error(mensagem);
+  }
+  function liberarOperacaoConferida() {
+    if (loading || leitura.erro || leitura.origem !== "servidor") return;
+    falhasRef.current[chaveSemana] = null;
+    setFalhasOperacao(prev => ({ ...prev, [chaveSemana]: null }));
+  }
   async function handleSubmit() {
-    if (!form.variedade || !form.hastes_previstas) {
-      toast.error("Preencha variedade e hastes previstas");
-      return;
+    const variedadeCanonica = canonizarVariedade(form.variedade);
+    const quantidadeNova = Number(form.hastes_previstas);
+    if (!variedadeCanonica || !Number.isSafeInteger(quantidadeNova) || quantidadeNova <= 0) {
+      toast.error("Informe uma variedade válida e uma quantidade inteira, finita e maior que zero."); return;
     }
-    const variedadeCanonica = normalizarVariedade(form.variedade).toUpperCase();
-    const quantidadeNova = parseInt(form.hastes_previstas, 10) || 0;
-    const estufaSelecionada = form.estufa ? String(form.estufa) : null;
-    const existente = previsoes.find((previsao) => {
-      const mesmaVariedade = normalizarVariedade(previsao.variedade || "").toUpperCase() === variedadeCanonica;
-      const mesmaEstufa = (previsao.estufa == null ? null : String(previsao.estufa)) === estufaSelecionada;
-      return mesmaVariedade && mesmaEstufa;
-    });
-    const data = {
-      semana, ano,
-      variedade: variedadeCanonica,
-      pressas_previstas: quantidadeNova,
-      estufa: form.estufa || undefined,
-      vao: form.vao || undefined,
-    };
-    if (!navigator.onLine) {
-      enqueue('PrevisaoColheita', data);
-      window.dispatchEvent(new Event('offline-queue-updated'));
-      toast.success("📴 Previsão salva offline — será sincronizada quando houver conexão");
-    } else {
-      if (existente?.id) {
-        const quantidadeAtual = Number(existente.hastes_previstas ?? existente.pressas_previstas) || 0;
-        const campoQuantidade = existente.hastes_previstas != null ? "hastes_previstas" : "pressas_previstas";
-        await previsaoColheitaAPI.update(existente.id, {
-          variedade: variedadeCanonica,
-          [campoQuantidade]: quantidadeAtual + quantidadeNova,
-        });
-        toast.success(`✅ Previsão somada — total: ${(quantidadeAtual + quantidadeNova).toLocaleString("pt-BR")} hastes`);
+    if (!iniciarOperacao()) return;
+    const s = semana, a = ano, chave = chaveSemana;
+    let enviada = false;
+    try {
+      const data = { semana: s, ano: a, variedade: variedadeCanonica, pressas_previstas: quantidadeNova,
+        estufa: form.estufa || undefined, vao: form.vao || undefined };
+      if (!navigator.onLine) {
+        enqueue("PrevisaoColheita", data);
+        window.dispatchEvent(new Event("offline-queue-updated"));
+        toast.success("Previsão salva na fila offline. O total da tela não inclui pendentes até a sincronização.");
       } else {
-        await previsaoColheitaAPI.create(data);
-        toast.success("✅ Previsão adicionada — continue lançando!");
+        const base = await loadPrevisoes(s, a);
+        if (!base || base.origem !== "servidor") { toast.error("Atualize as previsões com conexão antes de enviar. Formulário preservado."); return; }
+        if (selecaoRef.current !== chave) return;
+        const estufaSelecionada = form.estufa == null ? null : String(form.estufa);
+        const existente = base.dados.find(p => canonizarVariedade(p.variedade) === variedadeCanonica && (p.estufa == null ? null : String(p.estufa)) === estufaSelecionada);
+        enviada = true;
+        if (existente?.id) {
+          const total = quantidadePrevisao(existente) + quantidadeNova;
+          if (!Number.isSafeInteger(total) || total <= 0) { enviada = false; toast.error("Quantidade total inválida; revise a previsão existente."); return; }
+          const campo = existente.hastes_previstas != null ? "hastes_previstas" : "pressas_previstas";
+          await previsaoColheitaAPI.update(existente.id, { variedade: variedadeCanonica, [campo]: total });
+          toast.success(`Previsão somada — total: ${total.toLocaleString("pt-BR")} hastes`);
+        } else {
+          await previsaoColheitaAPI.create(data);
+          toast.success("Previsão adicionada — continue lançando!");
+        }
       }
-    }
-    // Não fecha o dialog — limpa o formulário para o próximo lançamento
-    setForm((anterior) => ({ ...anterior, variedade: "", hastes_previstas: "", vao: null }));
-    loadPrevisoes();
+      if (selecaoRef.current === chave) setForm(anterior => ({ ...anterior, variedade: "", hastes_previstas: "", vao: null }));
+      await loadPrevisoes(s, a);
+    } catch (e) {
+      if (enviada) registrarFalhaOperacao(chave, "Envio não confirmado: o resultado pode ser desconhecido. Formulário preservado. Atualize e confira os registros antes de reenviar; nada foi enfileirado automaticamente.");
+      else toast.error("Não foi possível salvar a previsão. Formulário preservado.");
+      console.warn("handleSubmit error:", e);
+    } finally { mutacaoRef.current = false; setOcupado(false); }
   }
-
   function handleConcluir() {
     setDialogOpen(false);
-    setForm((anterior) => ({ ...anterior, variedade: "", hastes_previstas: "", vao: null }));
+    // Não descarta um lançamento cujo envio falhou ou tem resultado desconhecido.
   }
-
-  async function handleDelete(id) {
-    await previsaoColheitaAPI.delete(id);
-    toast.success("Previsão removida");
-    loadPrevisoes();
-  }
-
-  async function autoPopulate() {
-    // Fetch plantios and calculate harvest week (plantio + 65 days)
-    const plantios = await plantiosAPI.list(200);
-    const grouped = {};
-    plantios.forEach((p) => {
-      const harvestDate = moment(p.data_plantio).add(65, "days");
-      const harvestWeek = harvestDate.isoWeek();
-      const harvestYear = harvestDate.year();
-      if (harvestWeek !== semana || harvestYear !== ano) return;
-      const key = normalizarVariedade(p.variedade).toUpperCase();
-      if (!grouped[key]) grouped[key] = { variedade: key, hastes: 0 };
-      // Estimate: ~0.5 hastes per muda
-      grouped[key].hastes += Math.round((p.quantidade || 0) * 0.5);
-    });
-    const items = Object.values(grouped);
-    if (items.length === 0) { toast.error("Nenhum plantio previsto para colheita nesta semana (65 dias após plantio)"); return; }
-    for (const item of items) {
-      await previsaoColheitaAPI.create({
-        semana, ano, variedade: item.variedade, pressas_previstas: item.hastes
-      });
+  async function handleDelete(ids) {
+    const lista = (Array.isArray(ids) ? ids : [ids]).filter(Boolean);
+    if (!lista.length || !iniciarOperacao()) return;
+    const s = semana, a = ano, chave = chaveSemana;
+    let enviada = false;
+    try {
+      if (!navigator.onLine) { toast.error("Exclusão indisponível offline; nenhum registro foi removido."); return; }
+      for (const id of lista) { enviada = true; await previsaoColheitaAPI.delete(id); }
+      toast.success("Previsão removida");
+    } catch (e) {
+      if (enviada) registrarFalhaOperacao(chave, "Exclusão não confirmada, possivelmente parcial. Atualize e confira os registros antes de tentar novamente.");
+      console.warn("handleDelete error:", e);
+    } finally {
+      await loadPrevisoes(s, a);
+      mutacaoRef.current = false; setOcupado(false);
     }
-    toast.success(`${items.length} previsão(ões) gerada(s) automaticamente`);
-    loadPrevisoes();
+  }
+  async function autoPopulate() {
+    if (!iniciarOperacao()) return;
+    const s = semana, a = ano, chave = chaveSemana;
+    let enviada = false;
+    try {
+      if (!navigator.onLine) { toast.error("Auto-preenchimento requer conexão para conferir as previsões existentes."); return; }
+      const [plantios, base] = await Promise.all([plantiosAPI.listAll(), loadPrevisoes(s, a)]);
+      if (!base || base.origem !== "servidor") { toast.error("Não foi possível conferir previsões existentes; nada foi gerado."); return; }
+      if (selecaoRef.current !== chave) return;
+      const items = agruparEstimativas(plantios, s, a);
+      if (!items.length) { toast.error("Nenhum plantio previsto para colheita nesta semana (65 dias após plantio)"); return; }
+      // Auto-preenchimento não possui estufa: conserva qualquer entrada manual da mesma variedade/semana.
+      const existentes = new Set(base.dados.map(p => canonizarVariedade(p.variedade)));
+      const novos = items.filter(item => !existentes.has(item.variedade));
+      for (const item of novos) {
+        enviada = true;
+        await previsaoColheitaAPI.create({ semana: s, ano: a, variedade: item.variedade, pressas_previstas: item.hastes });
+      }
+      toast.success(novos.length ? `${novos.length} previsão(ões) gerada(s); variedades já presentes foram preservadas.` : "Todas as variedades previstas já estão presentes. Nada foi gerado novamente.");
+    } catch (e) {
+      if (enviada) registrarFalhaOperacao(chave, "Auto-preenchimento não confirmado, possivelmente parcial. Atualize e confira os registros antes de repetir.");
+      else toast.error("Não foi possível carregar os plantios; nenhuma previsão foi gerada.");
+      console.warn("autoPopulate error:", e);
+    } finally {
+      await loadPrevisoes(s, a);
+      mutacaoRef.current = false; setOcupado(false);
+    }
+  }
+  function editarMercado(valor = mercado.valor) {
+    if (mercadoMutacaoRef.current) return;
+    tokensRef.current.mercado++;
+    salvarMercadoLocal(semana, ano, valor, true);
+    alterarMercado(chaveSemana, { valor, confirmado: false, pendente: true, loading: false });
+  }
+  async function confirmarMercado() {
+    if (mercadoMutacaoRef.current) return;
+    const valor = Number(cestosMercadoInput);
+    if (!Number.isFinite(valor) || valor < 0 || cestosMercadoInput.trim() === "") {
+      toast.error("Informe uma quantidade finita de cestos, igual ou maior que zero."); return;
+    }
+    mercadoMutacaoRef.current = true; setSalvandoMercado(true);
+    const s = semana, a = ano;
+    const token = iniciarLeitura("mercado", s, a);
+    const salvoLocal = salvarMercadoLocal(s, a, cestosMercadoInput, true);
+    alterarMercado(token.chave, { confirmado: false, pendente: true, loading: false, erro: "" });
+    try {
+      if (!navigator.onLine) throw new Error("offline");
+      await pautaSemanaAPI.upsert(s, a, { cestos_mercado: valor });
+      salvarMercadoLocal(s, a, cestosMercadoInput, false);
+      if (leituraAtual(token)) alterarMercado(token.chave, { confirmado: true, pendente: false, erro: "" });
+      toast.success("Mercado confirmado no servidor.");
+    } catch (e) {
+      const mensagem = salvoLocal ? "Mercado salvo apenas localmente, pendente de confirmação no servidor. Tente confirmar novamente." : "Mercado não confirmado. O valor permanece no formulário, mas não foi possível salvar localmente. Tente novamente.";
+      if (leituraAtual(token)) alterarMercado(token.chave, { confirmado: false, pendente: true, erro: mensagem });
+      toast.error(mensagem);
+      console.warn("confirmarMercado error:", e);
+    } finally { mercadoMutacaoRef.current = false; setSalvandoMercado(false); }
   }
 
-  const totalHastes = previsoes.reduce((sum, p) => sum + ((p.hastes_previstas ?? p.pressas_previstas) || 0), 0);
+  const totalHastes = previsoes.reduce((sum, p) => sum + quantidadePrevisao(p), 0);
   const weekDates = getWeekDates(semana, ano);
-
-  // Anastasia: 60h/cesto = Fuego, Magnum, Fiebre | 80h/cesto = todas as outras
-  const ANAST_60 = ['fuego', 'magnum', 'fiebre'];
-  const isAnastasia = (nome) => (nome || '').toLowerCase().includes('anastasia');
-  const isAnast60 = (nome) => {
-    const lower = (nome || '').toLowerCase();
-    return isAnastasia(nome) && ANAST_60.some(v => lower.includes(v));
-  };
-  const isAnast80 = (nome) => isAnastasia(nome) && !isAnast60(nome);
-
-  const hastesAnast = previsoes.filter(p => isAnastasia(p.variedade)).reduce((s, p) => s + ((p.hastes_previstas ?? p.pressas_previstas) || 0), 0);
-  const hastesAnast80 = previsoes.filter(p => isAnast80(p.variedade)).reduce((s, p) => s + ((p.hastes_previstas ?? p.pressas_previstas) || 0), 0);
-  const hastesAnast60 = previsoes.filter(p => isAnast60(p.variedade)).reduce((s, p) => s + ((p.hastes_previstas ?? p.pressas_previstas) || 0), 0);
+  const hastesAnast = previsoes.filter(p => isAnastasia(p.variedade)).reduce((s, p) => s + quantidadePrevisao(p), 0);
+  const hastesAnast80 = previsoes.filter(p => isAnast80(p.variedade)).reduce((s, p) => s + quantidadePrevisao(p), 0);
+  const hastesAnast60 = previsoes.filter(p => isAnast60(p.variedade)).reduce((s, p) => s + quantidadePrevisao(p), 0);
   const cestosAnast80 = hastesAnast80 > 0 ? Math.floor(hastesAnast80 / 80) : 0;
   const cestosAnast60 = hastesAnast60 > 0 ? Math.floor(hastesAnast60 / 60) : 0;
 
@@ -302,7 +417,7 @@ export default function PrevisaoColheita() {
           <p className="text-muted-foreground">Planejamento semanal de colheita por variedade</p>
         </div>
         <div className="flex gap-2">
-          <Button variant="outline" onClick={autoPopulate} className="gap-2">
+          <Button variant="outline" onClick={autoPopulate} disabled={ocupado || Boolean(falhaOperacao)} className="gap-2">
             <Zap className="w-4 h-4" /> Auto-preencher
           </Button>
           <Button onClick={() => setDialogOpen(true)} className="gap-2">
@@ -315,19 +430,36 @@ export default function PrevisaoColheita() {
       <Card>
         <CardContent className="p-4">
           <div className="flex items-center justify-between">
-            <Button variant="ghost" size="icon" onClick={() => navigateWeek(-1)}>
+            <Button variant="ghost" size="icon" disabled={ocupado || salvandoMercado} onClick={() => navigateWeek(-1)}>
               <ChevronLeft className="w-5 h-5" />
             </Button>
             <div className="text-center">
               <p className="text-2xl font-bold">Semana {semana}</p>
               <p className="text-sm text-muted-foreground">{weekDates.start} — {weekDates.end} / {ano}</p>
             </div>
-            <Button variant="ghost" size="icon" onClick={() => navigateWeek(1)}>
+            <Button variant="ghost" size="icon" disabled={ocupado || salvandoMercado} onClick={() => navigateWeek(1)}>
               <ChevronRight className="w-5 h-5" />
             </Button>
           </div>
         </CardContent>
       </Card>
+
+      {(leitura.erro || leitura.origem === "cache" || mercado.erro || Object.values(statusAuxiliar).some(Boolean)) && (
+        <div role="alert" className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm space-y-2">
+          {leitura.erro && <p>{leitura.erro}</p>}
+          {leitura.origem === "cache" && <p>Previsões exibidas em cache; podem estar desatualizadas. Não são uma atualização confirmada do servidor.</p>}
+          {mercado.erro && <p>{mercado.erro}</p>}
+          {Object.values(statusAuxiliar).filter(Boolean).map(aviso => <p key={aviso}>{aviso}</p>)}
+          <Button variant="outline" onClick={tentarNovamente} disabled={ocupado || salvandoMercado}>Tentar atualizar novamente</Button>
+        </div>
+      )}
+      {falhaOperacao && (
+        <div role="alert" className="rounded-lg border border-red-300 p-4 text-sm space-y-2">
+          <p>{falhaOperacao}</p>
+          <Button variant="outline" onClick={() => loadPrevisoes()}>Atualizar registros para conferência</Button>
+          <Button variant="outline" disabled={loading || leitura.origem !== "servidor" || Boolean(leitura.erro)} onClick={liberarOperacaoConferida}>Já conferi os registros; liberar nova operação</Button>
+        </div>
+      )}
 
       {/* View toggle */}
       <div className="flex gap-2">
@@ -384,10 +516,10 @@ export default function PrevisaoColheita() {
       <div className="space-y-3">
         <div className="bg-primary/5 rounded-xl p-4 flex items-center justify-between border border-primary/10">
           <span className="text-sm font-medium text-muted-foreground">Total Previsto</span>
-          <span className="text-2xl font-bold text-primary">{totalHastes.toLocaleString("pt-BR")} hastes</span>
+          <span className="text-2xl font-bold text-primary">{leitura.disponivel ? `${totalHastes.toLocaleString("pt-BR")} hastes` : loading ? "Carregando..." : "Indisponível"}</span>
         </div>
 
-        {totalHastes > 0 && (
+        {leitura.disponivel && (
           <div className="rounded-xl border border-border overflow-hidden">
             <div className="bg-muted/40 px-4 py-2 border-b border-border">
               <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Distribuição</p>
@@ -409,31 +541,22 @@ export default function PrevisaoColheita() {
                       step={0.5}
                       placeholder="0"
                       value={cestosMercadoInput}
-                      onChange={(e) => { setCestosMercadoInput(e.target.value); setMercadoConfirmado(false); }}
-                      disabled={mercadoConfirmado}
+                      onChange={(e) => editarMercado(e.target.value)}
+                      disabled={mercadoConfirmado || salvandoMercado || mercado.loading}
                       className="w-24 text-right font-bold text-primary"
                     />
                     <span className="text-sm text-muted-foreground whitespace-nowrap">cestos</span>
                     {!mercadoConfirmado ? (
                       <button
-                        onClick={async () => {
-                          // Salvar no Supabase para todos verem
-                          try {
-                            await pautaSemanaAPI.upsert(semana, ano, { cestos_mercado: parseFloat(cestosMercadoInput) || 0 });
-                          } catch (e) {
-                            console.warn('Erro ao salvar mercado:', e);
-                          }
-                          // Manter localStorage como fallback
-                          localStorage.setItem(mercadoKey(semana, ano), cestosMercadoInput);
-                          setMercadoConfirmado(true);
-                        }}
+                        onClick={confirmarMercado}
+                        disabled={salvandoMercado || mercado.loading}
                         className="px-3 py-1.5 rounded-lg bg-primary text-primary-foreground text-xs font-semibold hover:bg-primary/90 transition-colors"
                       >
-                        Confirmar
+                        {salvandoMercado ? "Salvando..." : mercado.pendente ? "Tentar confirmar" : "Confirmar"}
                       </button>
                     ) : (
                       <button
-                        onClick={() => setMercadoConfirmado(false)}
+                        onClick={() => editarMercado()}
                         className="px-3 py-1.5 rounded-lg border border-border text-xs text-muted-foreground hover:border-primary/50 hover:text-primary transition-colors"
                       >
                         Editar
@@ -493,7 +616,7 @@ export default function PrevisaoColheita() {
           const variedadeCanonica = normalizarVariedade(p.variedade || "");
           const key = variedadeCanonica.toLowerCase().replace(/\s+/g, " ").trim();
           if (!agrupado[key]) agrupado[key] = { variedade: variedadeCanonica.toUpperCase(), total: 0 };
-          agrupado[key].total += (p.hastes_previstas ?? p.pressas_previstas) || 0;
+          agrupado[key].total += quantidadePrevisao(p);
         });
         const itensCores = agruparPorCor(Object.values(agrupado).map(l => ({ variedade: l.variedade, quantidade: l.total })));
         const totalCores = itensCores.reduce((s, c) => s + c.total, 0);
@@ -543,6 +666,8 @@ export default function PrevisaoColheita() {
             <div className="flex items-center justify-center py-8">
               <div className="w-6 h-6 border-4 border-primary/20 border-t-primary rounded-full animate-spin" />
             </div>
+          ) : !leitura.disponivel ? (
+            <p role="status" className="text-sm text-muted-foreground text-center py-8">Previsões indisponíveis. Tente atualizar novamente.</p>
           ) : previsoes.length === 0 ? (
             <p className="text-sm text-muted-foreground text-center py-8">
               Nenhuma previsão para esta semana
@@ -556,7 +681,7 @@ export default function PrevisaoColheita() {
               if (!agrupado[key]) {
                 agrupado[key] = { variedade: variedadeCanonica.toUpperCase(), total: 0, ids: [] };
               }
-              agrupado[key].total += (p.hastes_previstas ?? p.pressas_previstas) || 0;
+              agrupado[key].total += quantidadePrevisao(p);
               agrupado[key].ids.push(p.id);
             });
             const linhas = Object.values(agrupado)
@@ -590,9 +715,8 @@ export default function PrevisaoColheita() {
                               variant="ghost"
                               size="icon"
                               title="Remover todas as entradas desta variedade"
-                              onClick={async () => {
-                                for (const id of linha.ids) await handleDelete(id);
-                              }}
+                              disabled={ocupado || Boolean(falhaOperacao)}
+                              onClick={() => handleDelete(linha.ids)}
                             >
                               <Trash2 className="w-4 h-4 text-muted-foreground" />
                             </Button>
@@ -614,21 +738,21 @@ export default function PrevisaoColheita() {
           <div className="flex items-center justify-center py-8">
             <div className="w-6 h-6 border-4 border-primary/20 border-t-primary rounded-full animate-spin" />
           </div>
+        ) : !leitura.disponivel ? (
+          <p role="status" className="text-sm text-muted-foreground text-center py-8">Previsões indisponíveis. Tente atualizar novamente.</p>
         ) : previsoes.length === 0 ? (
           <p className="text-sm text-muted-foreground text-center py-8">Nenhuma previsão para esta semana</p>
         ) : (
-          [1, 2, 3, 4].map((estufa) => {
-            const itens = previsoes.filter((p) => p.estufa === estufa);
-            const semEstufa = estufa === 1 ? previsoes.filter((p) => !p.estufa) : [];
-            const itensMostrarAll = estufa === 1 ? [...semEstufa, ...itens] : itens;
+          [null, ...new Set([1, 2, 3, 4, ...previsoes.filter(p => p.estufa != null && p.estufa !== "").map(p => String(p.estufa))].map(String))].map((estufa) => {
+            const itensMostrarAll = previsoes.filter(p => estufa === null ? p.estufa == null || p.estufa === "" : String(p.estufa) === estufa);
             const itensMostrar = itensMostrarAll.filter((p) => filtroCor === "todas" || getCorVariedade(p.variedade) === filtroCor);
-            const totalEstufa = itensMostrar.reduce((s, p) => s + ((p.hastes_previstas ?? p.pressas_previstas) || 0), 0);
+            const totalEstufa = itensMostrar.reduce((s, p) => s + quantidadePrevisao(p), 0);
             if (itensMostrar.length === 0) return null;
             return (
-              <Card key={estufa}>
+              <Card key={estufa ?? "sem-estufa"}>
                 <CardHeader className="pb-2">
                   <div className="flex items-center justify-between">
-                    <CardTitle className="text-base">Estufa {estufa}</CardTitle>
+                    <CardTitle className="text-base">{estufa === null ? "Sem estufa" : `Estufa ${estufa}`}</CardTitle>
                     <span className="text-sm font-bold text-primary">{totalEstufa.toLocaleString("pt-BR")} hastes</span>
                   </div>
                 </CardHeader>
@@ -647,9 +771,9 @@ export default function PrevisaoColheita() {
                         <TableRow key={p.id}>
                           <TableCell className="font-medium">{normalizarVariedade(p.variedade).toUpperCase()}</TableCell>
                           <TableCell className="text-muted-foreground">{p.vao ? `Vão ${p.vao}` : "—"}</TableCell>
-                          <TableCell className="text-right font-semibold">{((p.hastes_previstas ?? p.pressas_previstas) || 0).toLocaleString("pt-BR")}</TableCell>
+                          <TableCell className="text-right font-semibold">{quantidadePrevisao(p).toLocaleString("pt-BR")}</TableCell>
                           <TableCell>
-                            <Button variant="ghost" size="icon" onClick={() => handleDelete(p.id)}>
+                            <Button variant="ghost" size="icon" disabled={ocupado || Boolean(falhaOperacao)} onClick={() => handleDelete(p.id)}>
                               <Trash2 className="w-4 h-4 text-muted-foreground" />
                             </Button>
                           </TableCell>
@@ -736,6 +860,7 @@ export default function PrevisaoColheita() {
               <Input
                 placeholder="Ex: Anastasia Fuego"
                 value={form.variedade}
+                disabled={ocupado}
                 onChange={(e) => updateForm("variedade", e.target.value.toUpperCase())}
               />
               {variedadesPlantadas.length > 0 && (
@@ -774,6 +899,8 @@ export default function PrevisaoColheita() {
                 placeholder="Quantidade de hastes"
                 value={form.hastes_previstas}
                 onChange={(e) => updateForm("hastes_previstas", e.target.value)}
+                disabled={ocupado}
+                step={1}
                 min={1}
               />
             </div>
@@ -803,8 +930,8 @@ export default function PrevisaoColheita() {
             </div>
           </div>
           <DialogFooter className="flex gap-2 sm:justify-between">
-            <Button variant="outline" onClick={handleConcluir}>Concluir</Button>
-            <Button onClick={handleSubmit}>+ Adicionar</Button>
+            <Button variant="outline" disabled={ocupado} onClick={handleConcluir}>Concluir</Button>
+            <Button disabled={ocupado || Boolean(falhaOperacao)} onClick={handleSubmit}>{ocupado ? "Salvando..." : "+ Adicionar"}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

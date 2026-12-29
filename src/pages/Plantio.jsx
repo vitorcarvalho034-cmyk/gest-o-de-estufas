@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from "react";
-import { supabase, plantiosAPI, canteirosAPI } from "@/api/supabaseClient";
+import { supabase, plantiosAPI, canteirosAPI, obterStatusLeitura } from "@/api/supabaseClient";
 import { Sprout, Plus, LayoutGrid, FileText, ClipboardList, Printer, Pencil, ChevronDown, ChevronRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -19,6 +19,10 @@ import { lerRegistrosPlantioConfiaveis, planejarNovoPlantio, validarLotePlantio,
 export default function Plantio() {
   const [plantios, setPlantios] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [erroLeitura, setErroLeitura] = useState(null);
+  const [statusLeitura, setStatusLeitura] = useState(null);
+  const [leituraConcluida, setLeituraConcluida] = useState(false);
+  const leituraAtual = useRef(0);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const operacaoEmCurso = useRef(false);
@@ -39,15 +43,24 @@ export default function Plantio() {
   });
 
   async function loadPlantios() {
+    const leitura = ++leituraAtual.current;
+    setLoading(true);
     try {
       const data = await plantiosAPI.listAll();
       if (!Array.isArray(data)) throw new Error("Resposta inválida ao carregar plantios.");
+      if (leitura !== leituraAtual.current) return;
       setPlantios(data);
+      setStatusLeitura(obterStatusLeitura("cache_plantios_completo_todos"));
+      setLeituraConcluida(true);
+      setErroLeitura(null);
     } catch (e) {
+      if (leitura !== leituraAtual.current) return;
       console.warn('loadPlantios error:', e);
-      toast.error("Não foi possível carregar o histórico: " + e.message);
+      const mensagem = e?.message || "Falha desconhecida na leitura.";
+      setErroLeitura(mensagem);
+      toast.error("Não foi possível carregar o histórico: " + mensagem);
     } finally {
-      setLoading(false);
+      if (leitura === leituraAtual.current) setLoading(false);
     }
   }
 
@@ -89,7 +102,7 @@ export default function Plantio() {
     }
   }
 
-  if (loading) {
+  if (loading && !leituraConcluida && !erroLeitura) {
     return (
       <div className="flex items-center justify-center h-full">
         <div className="w-8 h-8 border-4 border-primary/20 border-t-primary rounded-full animate-spin" />
@@ -138,9 +151,30 @@ export default function Plantio() {
       </div>
 
       <div className="space-y-3">
-        <h2 className="text-lg font-semibold">Histórico de Plantios por Semana</h2>
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="text-lg font-semibold">Histórico de Plantios por Semana</h2>
+          <Button variant="outline" size="sm" onClick={loadPlantios} disabled={loading}>
+            {loading ? "Carregando..." : erroLeitura || statusLeitura?.origem === "cache" ? "Tentar novamente" : "Atualizar histórico"}
+          </Button>
+        </div>
+        {erroLeitura && (
+          <div role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm">
+            <p>Não foi possível carregar o histórico: {erroLeitura}</p>
+            <p className="mt-1 text-muted-foreground">
+              {leituraConcluida ? "A última leitura foi preservada e pode estar desatualizada." : "O histórico está indisponível; não foi confirmado que está vazio."}
+            </p>
+          </div>
+        )}
+        {statusLeitura?.origem === "cache" && (
+          <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+            Histórico em cache local: última leitura completa. {statusLeitura.motivo === "offline" ? "Sem conexão." : "Não foi possível atualizar a partir do servidor."} Os dados podem estar desatualizados.
+          </div>
+        )}
         {(() => {
           const filtered = plantios.filter((p) => !buscaVariedade || p.variedade?.toLowerCase().includes(buscaVariedade.toLowerCase()));
+          if (filtered.length === 0 && (erroLeitura || statusLeitura?.origem === "cache")) return (
+            <p className="text-sm text-muted-foreground text-center py-8">{buscaVariedade ? "Sem resultados disponíveis nesta leitura; atualize o histórico para confirmar." : "Não há registros disponíveis para exibir nesta leitura; atualize o histórico para confirmar."}</p>
+          );
           if (filtered.length === 0) return (
             <p className="text-sm text-muted-foreground text-center py-8">{buscaVariedade ? `Nenhum resultado para "${buscaVariedade}"` : "Nenhum plantio registrado"}</p>
           );

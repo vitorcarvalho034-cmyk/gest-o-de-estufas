@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { colheitasAPI, canteirosAPI } from "@/api/supabaseClient";
+import { colheitasAPI, canteirosAPI, obterStatusLeitura } from "@/api/supabaseClient";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -10,6 +10,7 @@ import { getVaosArray } from "@/lib/estufasConfig";
 import { isVariedadeFixa, isVariedadeGirassol } from "@/lib/coresVariedades";
 import { enqueue } from "@/lib/offlineQueue";
 import { LOCAIS_AREA5, VARIEDADES_AREA5 } from "@/lib/colheitaHastes";
+import { dataLocalHoje, dataCivilValida } from "@/lib/calendarioISO";
 
 const DESTINOS = {
   "Barracão": 50,
@@ -24,7 +25,7 @@ const HASTES_POR_MACO = {
   "Oferta 80": 10,
 };
 
-const today = () => new Date().toISOString().split("T")[0];
+const today = dataLocalHoje;
 
 function getDestinoFixo(variedade) {
   if (isVariedadeFixa(variedade)) return { destino: "Barracão", hastesPorCesto: 40 };
@@ -64,6 +65,8 @@ export default function ColheitaRapidaDialog({ open, onClose, onSaved, onOpenCom
   const [saving, setSaving] = useState(false);
   const [pendingHarvests, setPendingHarvests] = useState([]);
   const vaoRefs = useRef({});
+  const confirmandoRef = useRef(false);
+  const [avisoCanteiros, setAvisoCanteiros] = useState("");
 
   const vaos = useMemo(
     () => (form.estufa ? getVaosArray(parseInt(form.estufa, 10)) : []),
@@ -72,19 +75,31 @@ export default function ColheitaRapidaDialog({ open, onClose, onSaved, onOpenCom
   const isArea5 = form.estufa === "5";
 
   useEffect(() => {
-    if (!open) return;
+    let ativo = true;
+    if (!open) return () => { ativo = false; };
+    setAvisoCanteiros("");
     setForm(emptyForm());
     setVariedades([]);
     setSelectedCanteiro(false);
     setPendingHarvests([]);
     setLoadingCanteiros(true);
     canteirosAPI.list()
-      .then((list) => setCanteiros(Array.isArray(list) ? list : []))
+      .then((list) => {
+        if (!ativo) return;
+        const status = obterStatusLeitura("cache_canteiros");
+        if (!Array.isArray(list) || status?.origem === "indisponivel") throw new Error("Canteiros indisponíveis");
+        setCanteiros(list);
+        if (status?.origem === "cache") setAvisoCanteiros("Sugestões de canteiros em cache; podem estar desatualizadas.");
+      })
       .catch((error) => {
+        if (!ativo) return;
+        setCanteiros([]);
+        setAvisoCanteiros("Sugestões indisponíveis; digite a variedade manualmente.");
         console.warn("Erro ao carregar canteiros:", error);
         toast.error("Não foi possível carregar os canteiros");
       })
-      .finally(() => setLoadingCanteiros(false));
+      .finally(() => { if (ativo) setLoadingCanteiros(false); });
+    return () => { ativo = false; };
   }, [open]);
 
   function updateBase(field, value) {
@@ -165,10 +180,11 @@ export default function ColheitaRapidaDialog({ open, onClose, onSaved, onOpenCom
 
   const canSave = Boolean(
     form.estufa && ((!isArea5 && form.lado && form.vao && form.canteiro) || (isArea5 && form.lado && form.lado !== "Área 5")) && form.variedade.trim() &&
-    (destinoFixo || form.destino) && total > 0
+    (destinoFixo || form.destino) && total > 0 && dataCivilValida(form.data_colheita)
   );
 
   function buildHarvestData() {
+    if (!dataCivilValida(form.data_colheita)) throw new Error("Informe uma data de colheita válida (AAAA-MM-DD).");
     return {
       estufa: parseInt(form.estufa, 10),
       lado: form.lado,
@@ -192,7 +208,11 @@ export default function ColheitaRapidaDialog({ open, onClose, onSaved, onOpenCom
   }
 
   function handleAddPending() {
-    if (!canSave || saving) return;
+    if (!dataCivilValida(form.data_colheita)) {
+      toast.error("Informe uma data de colheita válida (AAAA-MM-DD).");
+      return;
+    }
+    if (!canSave || confirmandoRef.current) return;
     const colheitaData = buildHarvestData();
     setPendingHarvests((items) => [...items, { ...colheitaData, _draftId: `${Date.now()}-${Math.random()}` }]);
     toast.success(`Adicionado à lista: ${colheitaData.hastes.toLocaleString("pt-BR")} hastes`);
@@ -200,6 +220,7 @@ export default function ColheitaRapidaDialog({ open, onClose, onSaved, onOpenCom
   }
 
   function removePending(draftId) {
+    if (confirmandoRef.current) return;
     setPendingHarvests((items) => items.filter((item) => item._draftId !== draftId));
   }
 
@@ -212,7 +233,12 @@ export default function ColheitaRapidaDialog({ open, onClose, onSaved, onOpenCom
   }, [form.vao, form.lado, selectedCanteiro]);
 
   async function handleConfirmAll() {
-    if (!pendingHarvests.length || saving) return;
+    if (!pendingHarvests.length || confirmandoRef.current) return;
+    if (pendingHarvests.some(item => !dataCivilValida(item.data_colheita))) {
+      toast.error("Há lançamento com data de colheita inválida. Corrija antes de confirmar.");
+      return;
+    }
+    confirmandoRef.current = true;
     setSaving(true);
     let confirmados = 0;
     try {
@@ -228,21 +254,24 @@ export default function ColheitaRapidaDialog({ open, onClose, onSaved, onOpenCom
             enqueue("Colheita", colheitaData);
           }
         }
+        // Progresso parcial confirmado não deve voltar a ser enviado se a fila falhar depois.
+        setPendingHarvests(items => items.filter(pendente => pendente._draftId !== _draftId));
         confirmados += 1;
       }
       window.dispatchEvent(new Event("offline-queue-updated"));
-      await onSaved?.();
+      try { await onSaved?.(); }
+      catch { toast.warning("Colheitas confirmadas; não foi possível atualizar a visualização."); }
       toast.success(`${confirmados} lançamento(s) confirmado(s)`);
-      setPendingHarvests([]);
     } catch (error) {
       toast.error(`Erro ao confirmar colheitas: ${error.message}`);
     } finally {
+      confirmandoRef.current = false;
       setSaving(false);
     }
   }
 
   return (
-    <Dialog open={open} onOpenChange={onClose}>
+    <Dialog open={open} onOpenChange={() => { if (!confirmandoRef.current) onClose(); }}>
       <DialogContent className="sm:max-w-2xl max-h-[92vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
@@ -252,8 +281,10 @@ export default function ColheitaRapidaDialog({ open, onClose, onSaved, onOpenCom
 
         <div className="flex items-center justify-between gap-2 rounded-xl bg-primary/5 border border-primary/15 px-3 py-2 text-sm">
           <span className="text-muted-foreground">Escolha estufa e lado uma vez; depois toque apenas no canteiro.</span>
-          <Button variant="ghost" size="sm" onClick={onOpenCompleto} className="shrink-0 text-xs">Formulário completo</Button>
+          <Button variant="ghost" size="sm" onClick={() => { if (!confirmandoRef.current) onOpenCompleto(); }} disabled={saving} className="shrink-0 text-xs">Formulário completo</Button>
         </div>
+
+        {avisoCanteiros && <p role="status" className="text-sm text-amber-800">{avisoCanteiros}</p>}
 
         <div className="rounded-xl border border-primary/20 bg-primary/5 p-3">
           <label htmlFor="data-colheita-rapida" className="block text-sm font-semibold mb-1">Data da colheita</label>
@@ -265,6 +296,7 @@ export default function ColheitaRapidaDialog({ open, onClose, onSaved, onOpenCom
             onChange={(event) => updateBase("data_colheita", event.target.value)}
             className="h-11 bg-background font-semibold"
           />
+          {!dataCivilValida(form.data_colheita) && <p role="alert" className="text-xs text-red-600 mt-1">Informe uma data de colheita válida.</p>}
         </div>
 
         <div className="grid grid-cols-5 gap-2 mt-1">
@@ -347,7 +379,7 @@ export default function ColheitaRapidaDialog({ open, onClose, onSaved, onOpenCom
               {pendingHarvests.map((item) => (
                 <div key={item._draftId} className="flex items-center justify-between rounded-lg bg-background border px-2 py-1.5 text-xs">
                   <span><strong>{item.estufa === 5 ? `Área 5 · ${item.lado}` : `E${item.estufa} ${item.lado} · V${item.vao}-C${item.canteiro}`}</strong> · {item.variedade} · {item.hastes.toLocaleString("pt-BR")} hastes</span>
-                  <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground hover:text-destructive" onClick={() => removePending(item._draftId)} aria-label="Remover lançamento">
+                  <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground hover:text-destructive" onClick={() => removePending(item._draftId)} disabled={saving} aria-label="Remover lançamento">
                     <X className="w-4 h-4" />
                   </Button>
                 </div>

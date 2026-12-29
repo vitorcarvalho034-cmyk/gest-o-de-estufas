@@ -1,6 +1,7 @@
-import { useState, useEffect } from "react";
-import { descartesAPI } from "@/api/supabaseClient";
+import { useState, useEffect, useRef } from "react";
+import { descartesAPI, obterStatusLeitura } from "@/api/supabaseClient";
 import { VARIEDADES } from "@/lib/variedades";
+import { dataLocalHoje, dataCivilValida } from "@/lib/calendarioISO";
 import { Trash2, Plus, AlertTriangle, Bug, Leaf, Scale, MoreHorizontal, Pencil } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -32,8 +33,11 @@ const EMPTY_FORM = {
   lado: "",
   vao: "",
   canteiro: "",
-  data_descarte: moment().format("YYYY-MM-DD"),
 };
+
+function novoFormulario() {
+  return { ...EMPTY_FORM, data_descarte: dataLocalHoje() };
+}
 
 function StatCard({ icon: Icon, label, value, color = "text-primary" }) {
   return (
@@ -55,22 +59,36 @@ function StatCard({ icon: Icon, label, value, color = "text-primary" }) {
 export default function Descarte() {
   const [descartes, setDescartes] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [erroLeitura, setErroLeitura] = useState("");
+  const [statusLeitura, setStatusLeitura] = useState(null);
+  const leituraAtual = useRef(0);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingDescarte, setEditingDescarte] = useState(null);
   const [deleteDialog, setDeleteDialog] = useState({ open: false, id: null });
   const [saving, setSaving] = useState(false);
-  const [form, setForm] = useState(EMPTY_FORM);
+  const salvando = useRef(false);
+  const [erroSalvamento, setErroSalvamento] = useState("");
+  const [form, setForm] = useState(novoFormulario);
   const [busca, setBusca] = useState("");
   const [filtroMotivo, setFiltroMotivo] = useState("todos");
 
   async function loadDescartes() {
+    const tentativa = ++leituraAtual.current;
+    setLoading(true);
     try {
-      const data = await descartesAPI.list(1000);
-      setDescartes(data || []);
+      const data = await descartesAPI.listAll();
+      if (!Array.isArray(data)) throw new Error("Resposta inválida ao carregar descartes.");
+      if (tentativa !== leituraAtual.current) return;
+      setDescartes(data);
+      setStatusLeitura(obterStatusLeitura("cache_descartes_completo_todos"));
+      setErroLeitura("");
     } catch (e) {
       console.warn("loadDescartes error:", e);
+      if (tentativa === leituraAtual.current) {
+        setErroLeitura(e?.message || "Falha de conexão ao carregar descartes.");
+      }
     } finally {
-      setLoading(false);
+      if (tentativa === leituraAtual.current) setLoading(false);
     }
   }
 
@@ -86,8 +104,8 @@ export default function Descarte() {
   const groupedByWeek = filtrados.reduce((acc, d) => {
     const date = moment(d.data_descarte);
     const week = date.isoWeek();
-    const year = date.year();
-    const key = `${year}-W${week}`;
+    const year = date.isoWeekYear();
+    const key = `${year}-W${String(week).padStart(2, "0")}`;
     if (!acc[key]) acc[key] = { week, year, registros: [], total: 0 };
     acc[key].registros.push(d);
     acc[key].total += (d.quantidade || 0);
@@ -104,12 +122,14 @@ export default function Descarte() {
 
   function handleNovo() {
     setEditingDescarte(null);
-    setForm(EMPTY_FORM);
+    setForm(novoFormulario());
+    setErroSalvamento("");
     setDialogOpen(true);
   }
 
   function handleEdit(descarte) {
     setEditingDescarte(descarte);
+    setErroSalvamento("");
     setForm({
       variedade: descarte.variedade || "",
       quantidade: descarte.quantidade?.toString() || "",
@@ -119,7 +139,7 @@ export default function Descarte() {
       lado: descarte.lado || "",
       vao: descarte.vao?.toString() || "",
       canteiro: descarte.canteiro?.toString() || "",
-      data_descarte: descarte.data_descarte || moment().format("YYYY-MM-DD"),
+      data_descarte: descarte.data_descarte || dataLocalHoje(),
     });
     setDialogOpen(true);
   }
@@ -141,6 +161,7 @@ export default function Descarte() {
   }
 
   async function handleSave() {
+    if (salvando.current) return;
     if (!form.variedade || !form.quantidade || !form.motivo) {
       toast.error("Preencha variedade, quantidade e motivo.");
       return;
@@ -149,6 +170,12 @@ export default function Descarte() {
       toast.error("Informe qual é a doença para registrar o descarte.");
       return;
     }
+    if (!dataCivilValida(form.data_descarte)) {
+      toast.error("Informe uma data de descarte válida.");
+      return;
+    }
+    setErroSalvamento("");
+    salvando.current = true;
     setSaving(true);
     try {
       const payload = {
@@ -173,13 +200,16 @@ export default function Descarte() {
       setEditingDescarte(null);
       loadDescartes();
     } catch (error) {
-      toast.error(`Erro ao salvar: ${error.message}`);
+      const mensagem = `Operação não confirmada: ${error?.message || "falha ao salvar"}. O servidor pode ter recebido o descarte. Confira a lista antes de tentar novamente para evitar duplicidade. Seu formulário foi mantido.`;
+      setErroSalvamento(mensagem);
+      toast.error(mensagem);
     } finally {
+      salvando.current = false;
       setSaving(false);
     }
   }
 
-  if (loading) return (
+  if (loading && !erroLeitura && descartes.length === 0) return (
     <div className="flex items-center justify-center h-full">
       <div className="w-8 h-8 border-4 border-primary/20 border-t-primary rounded-full animate-spin" />
     </div>
@@ -201,6 +231,23 @@ export default function Descarte() {
           <Plus className="w-4 h-4" /> Novo Descarte
         </Button>
       </div>
+
+      {erroLeitura && (
+        <div role="alert" className="rounded-xl border border-destructive/30 bg-destructive/5 p-4 space-y-2">
+          <p className="font-medium">Não foi possível carregar os descartes.</p>
+          <p className="text-sm">{erroLeitura}</p>
+          {descartes.length > 0 && <p className="text-sm">A última lista disponível foi mantida e pode estar desatualizada.</p>}
+          <Button variant="outline" onClick={loadDescartes} disabled={loading}>
+            {loading ? "Carregando..." : "Tentar novamente"}
+          </Button>
+        </div>
+      )}
+      {statusLeitura?.origem === "cache" && (
+        <div role="status" className="rounded-xl border border-amber-300 bg-amber-50 p-4 space-y-2 text-amber-950">
+          <p className="text-sm">Dados da última base completa salva neste dispositivo (cache). {statusLeitura.motivo === "offline" ? "Sem conexão." : "Não foi possível confirmar os dados no servidor."} A lista pode estar desatualizada.</p>
+          {!erroLeitura && <Button variant="outline" onClick={loadDescartes} disabled={loading}>{loading ? "Carregando..." : "Atualizar dados"}</Button>}
+        </div>
+      )}
 
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
         {MOTIVOS.map((m) => {
@@ -254,7 +301,7 @@ export default function Descarte() {
       {sortedWeeks.length === 0 ? (
         <div className="text-center py-20 text-muted-foreground">
           <Trash2 className="w-10 h-10 mx-auto mb-3 opacity-30" />
-          <p>Nenhum descarte encontrado</p>
+          {!erroLeitura && <p>{statusLeitura?.origem === "cache" ? "Nenhum registro nesta consulta à base salva. Atualize com conexão para confirmar os descartes." : "Nenhum descarte encontrado"}</p>}
         </div>
       ) : (
         <div className="space-y-8">
@@ -337,7 +384,7 @@ export default function Descarte() {
         </div>
       )}
 
-      <Dialog open={dialogOpen} onOpenChange={(open) => { if (!open) { setDialogOpen(false); setEditingDescarte(null); } }}>
+      <Dialog open={dialogOpen} onOpenChange={(open) => { if (!open && !saving) { setDialogOpen(false); setEditingDescarte(null); } }}>
         <DialogContent className="max-w-md">
           <DialogHeader>
             <DialogTitle>{editingDescarte ? "Editar Descarte" : "Novo Descarte"}</DialogTitle>
@@ -458,16 +505,17 @@ export default function Descarte() {
               </div>
             )}
           </div>
+          {erroSalvamento && <p role="alert" className="text-sm text-destructive">{erroSalvamento}</p>}
           <DialogFooter>
-            <Button variant="outline" onClick={() => { setDialogOpen(false); setEditingDescarte(null); }}>
+            <Button variant="outline" disabled={saving} onClick={() => { setDialogOpen(false); setEditingDescarte(null); }}>
               Cancelar
             </Button>
             <Button
               onClick={handleSave}
-              disabled={saving || !form.variedade || !form.quantidade || (form.motivo === "Doença" && !form.observacao.trim())}
+              disabled={saving || !form.variedade || !form.quantidade || !dataCivilValida(form.data_descarte) || (form.motivo === "Doença" && !form.observacao.trim())}
               className="bg-destructive hover:bg-destructive/90"
             >
-              {saving ? "Salvando..." : editingDescarte ? "Salvar Alterações" : "Registrar Descarte"}
+              {saving ? "Salvando..." : erroSalvamento ? "Tentar novamente" : editingDescarte ? "Salvar Alterações" : "Registrar Descarte"}
             </Button>
           </DialogFooter>
         </DialogContent>

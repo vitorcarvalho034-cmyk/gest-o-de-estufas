@@ -5,6 +5,12 @@ import { History, Sprout, Calendar, Download, GitCompare, X } from "lucide-react
 import moment from "moment";
 import { Button } from "@/components/ui/button";
 import { jsPDF } from "jspdf";
+import { getHastesColheita } from "@/lib/colheitaHastes";
+
+const getHastesHistorico = (historico) => getHastesColheita({
+  hastes: historico.total_colhido_hastes,
+  pressas: historico.total_colhido_pressas,
+});
 
 function StatPill({ label, value, color }) {
   return (
@@ -18,6 +24,8 @@ function StatPill({ label, value, color }) {
 export default function Historico() {
   const [historicos, setHistoricos] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [erroLeitura, setErroLeitura] = useState(null);
+  const [tentativa, setTentativa] = useState(0);
   const [filtroEstufa, setFiltroEstufa] = useState("todas");
   const [buscaVariedade, setBuscaVariedade] = useState("");
   const [comparando, setComparando] = useState([]);
@@ -48,7 +56,7 @@ export default function Historico() {
       const varStr = vars.map((v) => `${v.nome || v.variedade} (${v.quantidade})`).join(", ") || "—";
       doc.text(`Variedades: ${varStr}`, 14, y); y += 5;
       doc.text(`Plantio: ${h.data_plantio_ultimo ? moment(h.data_plantio_ultimo).format("DD/MM/YYYY") : "—"}   Finalização: ${h.data_finalizacao ? moment(h.data_finalizacao).format("DD/MM/YYYY") : "—"}`, 14, y); y += 5;
-      doc.text(`Colhido: ${h.total_colhido_cestos || 0} cestos / ${h.total_colhido_hastes || 0} hastes   Descarte: ${h.total_descartado || 0}`, 14, y); y += 8;
+      doc.text(`Colhido: ${h.total_colhido_cestos || 0} cestos / ${getHastesHistorico(h)} hastes   Descarte: ${h.total_descartado || 0}`, 14, y); y += 8;
       doc.setDrawColor(220, 220, 220);
       doc.line(14, y - 2, 196, y - 2);
     });
@@ -56,20 +64,26 @@ export default function Historico() {
   }
 
   useEffect(() => {
+    let ativo = true;
     async function load() {
+      setLoading(true);
       try {
         // Busca canteiros que já foram finalizados (têm data_finalizacao preenchida)
         const canteiros = await canteirosAPI.listFinalizados();
-        setHistoricos(Array.isArray(canteiros) ? canteiros : []);
+        if (!Array.isArray(canteiros)) throw new Error("Resposta inválida ao carregar o histórico.");
+        if (!ativo) return;
+        setHistoricos(canteiros);
+        setErroLeitura(null);
       } catch (e) {
         console.warn("Historico load error:", e);
-        setHistoricos([]);
+        if (ativo) setErroLeitura("Não foi possível carregar o histórico. A última lista carregada, se disponível, foi preservada.");
       } finally {
-        setLoading(false);
+        if (ativo) setLoading(false);
       }
     }
     load();
-  }, []);
+    return () => { ativo = false; };
+  }, [tentativa]);
 
   const filtrados = historicos
     .filter((h) => filtroEstufa === "todas" || String(h.estufa) === filtroEstufa)
@@ -83,7 +97,7 @@ export default function Historico() {
 
   const ciclosComparados = comparando.map((id) => historicos.find((h) => h.id === id)).filter(Boolean);
 
-  if (loading) {
+  if (loading && historicos.length === 0 && !erroLeitura) {
     return (
       <div className="flex items-center justify-center h-full">
         <div className="w-8 h-8 border-4 border-primary/20 border-t-primary rounded-full animate-spin" />
@@ -115,6 +129,15 @@ export default function Historico() {
         </div>
       </div>
 
+      {erroLeitura && (
+        <div role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 p-4 flex items-center justify-between gap-4">
+          <p className="text-sm text-destructive">{erroLeitura}</p>
+          <Button variant="outline" onClick={() => setTentativa((valor) => valor + 1)} disabled={loading}>
+            {loading ? "Tentando..." : "Tentar novamente"}
+          </Button>
+        </div>
+      )}
+
       {/* Comparativo */}
       {ciclosComparados.length === 2 && (
         <div className="rounded-xl border border-primary/20 bg-primary/5 p-4 space-y-3">
@@ -142,7 +165,7 @@ export default function Historico() {
                       <p className="text-[10px] text-muted-foreground">cestos</p>
                     </div>
                     <div className="bg-muted/40 rounded p-2">
-                      <p className="text-lg font-bold text-chart-3">{h.total_colhido_hastes || 0}</p>
+                      <p className="text-lg font-bold text-chart-3">{getHastesHistorico(h)}</p>
                       <p className="text-[10px] text-muted-foreground">hastes</p>
                     </div>
                     <div className="bg-muted/40 rounded p-2">
@@ -210,7 +233,7 @@ export default function Historico() {
           </Card>
           <Card>
             <CardContent className="p-4 text-center">
-              <p className="text-2xl font-bold text-chart-3">{filtrados.reduce((s, h) => s + (h.total_colhido_hastes || 0), 0).toLocaleString("pt-BR")}</p>
+              <p className="text-2xl font-bold text-chart-3">{filtrados.reduce((s, h) => s + getHastesHistorico(h), 0).toLocaleString("pt-BR")}</p>
               <p className="text-xs text-muted-foreground mt-1">hastes colhidas</p>
             </CardContent>
           </Card>
@@ -224,13 +247,13 @@ export default function Historico() {
       )}
 
       {/* Lista */}
-      {filtrados.length === 0 ? (
+      {filtrados.length === 0 ? (!erroLeitura && (
         <div className="text-center py-20 text-muted-foreground">
           <History className="w-12 h-12 mx-auto mb-3 opacity-30" />
           <p className="text-lg font-medium">Nenhum ciclo finalizado ainda</p>
           <p className="text-sm mt-1">Ao finalizar um vão, ele será arquivado aqui para comparação</p>
         </div>
-      ) : (
+      )) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {filtrados.map((h) => {
             const vars = h.variedades_ultimo_ciclo || h.variedades || [];
@@ -302,7 +325,7 @@ export default function Historico() {
                   {/* Métricas de produção */}
                   <div className="grid grid-cols-3 gap-2">
                     <StatPill label="cestos" value={h.total_colhido_cestos || 0} color="bg-chart-2/10" />
-                    <StatPill label="hastes" value={h.total_colhido_hastes || 0} color="bg-chart-3/10" />
+                    <StatPill label="hastes" value={getHastesHistorico(h)} color="bg-chart-3/10" />
                     <StatPill label="descarte" value={h.total_descartado || 0} color="bg-destructive/10" />
                   </div>
 

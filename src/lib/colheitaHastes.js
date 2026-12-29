@@ -1,5 +1,6 @@
 // Conversão única de cestos em hastes para evitar registros e relatórios zerados.
 // Mantém compatibilidade com a coluna legada "pressas" do Supabase.
+import { normalizarVariedade, isVariedadeFixa, isVariedadeGirassol } from "./coresVariedades.js";
 
 export const HASTES_POR_CESTO = {
   "Barracão": 50,
@@ -57,10 +58,11 @@ export function isGirassol(variedade = "") {
 }
 
 export function getHastesPorCesto(colheita = {}) {
-  // Statice e Limonium são lançados como 40 hastes por cesto.
-  if (isStatice(colheita.variedade) || isLimonium(colheita.variedade)) return 40;
+  const variedade = normalizarVariedade(String(colheita.variedade || ""));
+  // Flores fixas (inclusive Macarron), Statice e Limonium: 40 hastes/cesto.
+  if (isVariedadeFixa(variedade) || isStatice(variedade) || isLimonium(variedade)) return 40;
   // Girassol é lançado como 50 hastes por cesto no Barracão.
-  if (isGirassol(colheita.variedade)) return 50;
+  if (isVariedadeGirassol(variedade) || isGirassol(variedade)) return 50;
   return HASTES_POR_CESTO[colheita.destino] || 0;
 }
 

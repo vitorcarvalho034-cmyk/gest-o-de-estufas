@@ -1,5 +1,5 @@
-import { useState, useEffect } from "react";
-import { pautaSemanaAPI, previsaoColheitaAPI, colheitasAPI } from "@/api/supabaseClient";
+import { useState, useEffect, useRef } from "react";
+import { pautaSemanaAPI, previsaoColheitaAPI, colheitasAPI, obterStatusLeitura } from "@/api/supabaseClient";
 import { ClipboardList, ChevronLeft, ChevronRight, Save, Edit2, CheckCircle2, TrendingUp, TrendingDown, Minus, Plus, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -9,21 +9,22 @@ import { toast } from "sonner";
 import moment from "moment";
 import "moment/locale/pt-br";
 import { normalizarVariedade, isVariedadeFixa, isVariedadeGirassol } from "@/lib/coresVariedades";
+import { inicioSemanaISO, intervaloSemanaISO, navegarSemanaISO, pertenceSemanaISO } from "@/lib/calendarioISO";
 moment.locale("pt-br");
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
 function getWeekDates(week, year) {
-  const start = moment().year(year).isoWeek(week).startOf("isoWeek");
+  const start = inicioSemanaISO(week, year);
   const end   = start.clone().add(5, "days");
   return { start: start.format("DD/MM"), end: end.format("DD/MM") };
 }
 
-function navigateWeekCalc(semana, ano, dir) {
-  let s = semana + dir, a = ano;
-  const maxWeek = moment(`${a}-12-28`).isoWeek();
-  if (s < 1) { a -= 1; s = moment(`${a}-12-28`).isoWeek(); }
-  else if (s > maxWeek) { a += 1; s = 1; }
-  return { semana: s, ano: a };
+function confirmarBase(registros, chave, nome) {
+  const status = obterStatusLeitura(chave);
+  if (!Array.isArray(registros) || !['servidor', 'cache'].includes(status?.origem)) {
+    throw new Error(`${nome} indisponível: não foi possível confirmar a leitura da base.`);
+  }
+  return { registros, status: { ...status, nome } };
 }
 
 const ANAST_60 = ['fuego', 'magnum', 'fiebre'];
@@ -146,13 +147,23 @@ function HastesComparativo({ prevHastes, realHastes }) {
 export default function Pautas() {
   const hoje = moment();
   // Abre na semana anterior por padrão (para fechar a semana passada)
-  const semPadrao = hoje.isoWeek() - 1 < 1 ? moment(`${hoje.year()-1}-12-28`).isoWeek() : hoje.isoWeek() - 1;
-  const anoPadrao = hoje.isoWeek() - 1 < 1 ? hoje.year() - 1 : hoje.year();
+  const padrao = navegarSemanaISO(hoje.isoWeek(), hoje.isoWeekYear(), -1);
 
-  const [semana, setSemana] = useState(semPadrao);
-  const [ano,    setAno]    = useState(anoPadrao);
+  const [semana, setSemana] = useState(padrao.semana);
+  const [ano,    setAno]    = useState(padrao.ano);
   const [loading, setLoading] = useState(true);
   const [saved,   setSaved]   = useState(false);
+  const [leitura, setLeitura] = useState({ chave: null, erro: null, bases: [] });
+  const [tentativa, setTentativa] = useState(0);
+  const [salvando, setSalvando] = useState(false);
+  const requisicaoRef = useRef(0);
+  const leituraConfirmadaRef = useRef(null);
+  const salvandoRef = useRef(false);
+  const chave = `${ano}_${semana}`;
+  const chaveAtualRef = useRef(chave);
+  chaveAtualRef.current = chave;
+  const leituraValida = !loading && !leitura.erro && leitura.chave === chave;
+  const tokenRender = requisicaoRef.current;
 
   // Dados calculados da previsão (auto)
   const [cestosOfertaAuto,   setCestosOfertaAuto]   = useState(0);
@@ -174,73 +185,140 @@ export default function Pautas() {
   const [novaOfertaVar,    setNovaOfertaVar]    = useState("");
   const [novaOfertaCxs,    setNovaOfertaCxs]    = useState("");
 
-  async function load(sem, a) {
+  useEffect(() => {
+    const sem = semana, a = ano;
+    const chaveLeitura = `${a}_${sem}`;
+    const token = ++requisicaoRef.current;
+    let ativo = true;
+    const atual = () => ativo && token === requisicaoRef.current && chaveAtualRef.current === chaveLeitura;
+    leituraConfirmadaRef.current = null;
     setLoading(true);
-    try {
-      const [previsoes, colheitas, pauta] = await Promise.all([
-        previsaoColheitaAPI.list(1000),
-        colheitasAPI.listByAno(a),
-        pautaSemanaAPI.getBySemana(sem, a).catch(() => null),
-      ]);
+    setLeitura({ chave: null, erro: null, bases: [] });
+    setSaved(false);
+    setEnvOferta(""); setEnvMercado("");
+    setPrevBuques(""); setEnvBuques(""); setObs("");
+    setOfertasExtras([]);
+    setModalOfertaOpen(false);
+    setNovaOfertaVar(""); setNovaOfertaCxs("");
 
-      // ── Calcular previsão da semana ──
-      const prevSem = previsoes.filter(p => p.semana === sem && p.ano === a && !isFloraFixa(p.variedade));
-      const totalPrev = prevSem.reduce((s, p) => s + ((p.hastes_previstas ?? p.pressas_previstas) || 0), 0);
-      setPrevHastes(totalPrev);
+    async function load() {
+      try {
+        const { anosCivis } = intervaloSemanaISO(sem, a);
+        const [basePrevisoes, basesColheitas, pauta] = await Promise.all([
+          previsaoColheitaAPI.list(1000).then(registros => confirmarBase(registros, 'cache_previsao_1000', 'Previsões')),
+          Promise.all(anosCivis.map(anoCivil => colheitasAPI.listByAno(anoCivil)
+            .then(registros => confirmarBase(registros, `cache_colheitas_completo_${anoCivil}`, `Colheitas ${anoCivil}`)))),
+          pautaSemanaAPI.getBySemana(sem, a),
+        ]);
+        if (!atual()) return;
+        // Somente null confirma ausência. Erro ou resposta de outra chave não é pauta nova.
+        if (pauta !== null && (!pauta || typeof pauta !== 'object' || Array.isArray(pauta)
+          || Number(pauta.semana) !== sem || Number(pauta.ano) !== a)) {
+          throw new Error('Resposta de pauta inválida para a semana/ano selecionados.');
+        }
+        const previsoes = basePrevisoes.registros;
+        const ids = new Set();
+        const colheitas = basesColheitas.flatMap(base => base.registros).filter(c => {
+          if (c.id == null) return true;
+          const id = String(c.id);
+          if (ids.has(id)) return false;
+          ids.add(id);
+          return true;
+        });
 
-      // Anastasia 60h/80h por cesto
-      const hAnast80 = prevSem.filter(p => isAnast80(p.variedade)).reduce((s, p) => s + ((p.hastes_previstas ?? p.pressas_previstas) || 0), 0);
-      const hAnast60 = prevSem.filter(p => isAnast60(p.variedade)).reduce((s, p) => s + ((p.hastes_previstas ?? p.pressas_previstas) || 0), 0);
-      const hAnast   = hAnast80 + hAnast60;
-      // Mercado: puxar cestos_mercado do banco; fallback para localStorage se ainda não foi salvo
-      const cestosMercadoDB = pauta?.cestos_mercado
-        || parseInt(localStorage.getItem(`mercado_cestos_${a}_${sem}`)) || 0;
-      const hastesMercado   = cestosMercadoDB * 60;
-      const metade   = Math.round(totalPrev * 0.5);
-      const hOfertas = Math.max(hAnast, metade);
-      const hBarracao = Math.max(0, totalPrev - hOfertas - hastesMercado);
-      setCestosOfertaAuto(hOfertas > 0 ? Math.floor(hOfertas / 60) : 0);
-      setCestosBarracaoAuto(hBarracao > 0 ? Math.floor(hBarracao / 50) : 0);
-      setCestosMercadoAuto(cestosMercadoDB);
+        // ── Calcular previsão da semana ──
+        const prevSem = previsoes.filter(p => p.semana === sem && p.ano === a && !isFloraFixa(p.variedade));
+        const totalPrev = prevSem.reduce((s, p) => s + ((p.hastes_previstas ?? p.pressas_previstas) || 0), 0);
+        setPrevHastes(totalPrev);
 
-      // ── Colheita real da semana ──
-      const colSem = colheitas.filter(c => c.semana === sem && !isFloraFixa(c.variedade));
-      setRealHastes(colSem.reduce((s, c) => s + ((c.hastes ?? c.pressas) || 0), 0));
-      // Barracão: total colhido real (cestos)
-      const colBarracao = colSem.filter(c => (c.destino || '').toLowerCase().includes('barrac'));
-      setRealBarracao(colBarracao.reduce((s, c) => s + (c.cestos || 0), 0));
+        // Anastasia 60h/80h por cesto
+        const hAnast80 = prevSem.filter(p => isAnast80(p.variedade)).reduce((s, p) => s + ((p.hastes_previstas ?? p.pressas_previstas) || 0), 0);
+        const hAnast60 = prevSem.filter(p => isAnast60(p.variedade)).reduce((s, p) => s + ((p.hastes_previstas ?? p.pressas_previstas) || 0), 0);
+        const hAnast   = hAnast80 + hAnast60;
+        // Mercado: puxar cestos_mercado do banco; fallback para localStorage se ainda não foi salvo
+        const cestosMercadoDB = pauta?.cestos_mercado
+          ?? (parseInt(localStorage.getItem(`mercado_cestos_${a}_${sem}`)) || 0);
+        const hastesMercado   = cestosMercadoDB * 60;
+        const metade   = Math.round(totalPrev * 0.5);
+        const hOfertas = Math.max(hAnast, metade);
+        const hBarracao = Math.max(0, totalPrev - hOfertas - hastesMercado);
+        setCestosOfertaAuto(hOfertas > 0 ? Math.floor(hOfertas / 60) : 0);
+        setCestosBarracaoAuto(hBarracao > 0 ? Math.floor(hBarracao / 50) : 0);
+        setCestosMercadoAuto(cestosMercadoDB);
 
-      // ── Carregar pauta salva ──
-      if (pauta) {
-        setEnvOferta(pauta.env_oferta?.toString()   || "");
-        setEnvMercado(pauta.env_mercado?.toString()  || "");
-        setPrevBuques(pauta.prev_buques?.toString()  || "");
-        setEnvBuques(pauta.env_buques?.toString()    || "");
-        setObs(pauta.observacoes || "");
-        setOfertasExtras(Array.isArray(pauta.ofertas_extras) ? pauta.ofertas_extras : []);
-        setSaved(true);
-      } else {
-        setEnvOferta(""); setEnvMercado("");
-        setPrevBuques(""); setEnvBuques(""); setObs("");
-        setOfertasExtras([]);
-        setSaved(false);
+        // ── Colheita real da semana ──
+        // listByAno continua civil; a data determina a chave semana/ano ISO, não c.ano.
+        const colSem = colheitas.filter(c => pertenceSemanaISO(c.data_colheita, sem, a) && !isFloraFixa(c.variedade));
+        setRealHastes(colSem.reduce((s, c) => s + ((c.hastes ?? c.pressas) || 0), 0));
+        // Barracão: total colhido real (cestos)
+        const colBarracao = colSem.filter(c => (c.destino || '').toLowerCase().includes('barrac'));
+        setRealBarracao(colBarracao.reduce((s, c) => s + (c.cestos || 0), 0));
+
+        // ── Carregar pauta salva ──
+        if (pauta) {
+          setEnvOferta(pauta.env_oferta?.toString()   || "");
+          setEnvMercado(pauta.env_mercado?.toString()  || "");
+          setPrevBuques(pauta.prev_buques?.toString()  || "");
+          setEnvBuques(pauta.env_buques?.toString()    || "");
+          setObs(pauta.observacoes || "");
+          setOfertasExtras(Array.isArray(pauta.ofertas_extras) ? pauta.ofertas_extras : []);
+          setSaved(true);
+        } else {
+          setEnvOferta(""); setEnvMercado("");
+          setPrevBuques(""); setEnvBuques(""); setObs("");
+          setOfertasExtras([]);
+          setSaved(false);
+        }
+        leituraConfirmadaRef.current = chaveLeitura;
+        setLeitura({ chave: chaveLeitura, erro: null, bases: [basePrevisoes.status, ...basesColheitas.map(base => base.status)] });
+      } catch (e) {
+        if (!atual()) return;
+        leituraConfirmadaRef.current = null;
+        setLeitura({ chave: null, erro: e?.message || 'Falha ao carregar a pauta.', bases: [] });
+      } finally {
+        if (atual()) setLoading(false);
       }
-    } catch (e) {
-      console.warn("Pautas load error:", e);
-    } finally {
-      setLoading(false);
     }
-  }
-
-  useEffect(() => { load(semana, ano); }, [semana, ano]);
+    load();
+    return () => {
+      ativo = false;
+      if (token === requisicaoRef.current) {
+        ++requisicaoRef.current;
+        leituraConfirmadaRef.current = null;
+      }
+    };
+  }, [semana, ano, tentativa]);
 
   function navigate(dir) {
-    const next = navigateWeekCalc(semana, ano, dir);
+    if (salvandoRef.current) return;
+    const next = navegarSemanaISO(semana, ano, dir);
+    // Invalida inclusive antes do próximo render/effect e de cliques com handlers antigos.
+    leituraConfirmadaRef.current = null;
+    ++requisicaoRef.current;
+    chaveAtualRef.current = `${next.ano}_${next.semana}`;
+    setLoading(true);
     setSemana(next.semana); setAno(next.ano);
     setSaved(false);
   }
 
+  function tentarNovamente() {
+    if (salvandoRef.current) return;
+    leituraConfirmadaRef.current = null;
+    ++requisicaoRef.current;
+    setLoading(true);
+    setTentativa(valor => valor + 1);
+  }
+
   async function handleSalvar() {
+    if (!leituraValida || tokenRender !== requisicaoRef.current
+      || leituraConfirmadaRef.current !== chave || chaveAtualRef.current !== chave) {
+      toast.error('Leitura não confirmada. Recarregue a semana antes de salvar.');
+      return;
+    }
+    if (salvandoRef.current || saved) return;
+    const token = requisicaoRef.current;
+    salvandoRef.current = true;
+    setSalvando(true);
     try {
       await pautaSemanaAPI.upsert(semana, ano, {
         env_oferta:     parseInt(envOferta)   || 0,
@@ -250,10 +328,16 @@ export default function Pautas() {
         observacoes:    obs,
         ofertas_extras: ofertasExtras,
       });
+      if (token !== requisicaoRef.current || chaveAtualRef.current !== chave) return;
       setSaved(true);
       toast.success("✅ Pauta salva com sucesso!");
     } catch (e) {
-      toast.error("Erro ao salvar pauta: " + e.message);
+      if (token === requisicaoRef.current && chaveAtualRef.current === chave) {
+        toast.error("Erro ao salvar pauta: " + e.message);
+      }
+    } finally {
+      salvandoRef.current = false;
+      if (token === requisicaoRef.current) setSalvando(false);
     }
   }
 
@@ -279,12 +363,6 @@ export default function Pautas() {
   const totalEnvCoop  = (parseInt(envOferta)||0) + (parseInt(envMercado)||0) + (parseInt(envBuques)||0) + totalExtras;
   const totalPct = totalPrevCoop > 0 ? Math.round((totalEnvCoop / totalPrevCoop) * 100) : null;
 
-  if (loading) return (
-    <div className="flex items-center justify-center h-full">
-      <div className="w-8 h-8 border-4 border-primary/20 border-t-primary rounded-full animate-spin" />
-    </div>
-  );
-
   return (
     <div className="p-4 sm:p-6 lg:p-8 max-w-2xl mx-auto space-y-5">
 
@@ -303,25 +381,54 @@ export default function Pautas() {
       <Card>
         <CardContent className="p-4">
           <div className="flex items-center justify-between">
-            <Button variant="ghost" size="icon" onClick={() => navigate(-1)}>
+            <Button variant="ghost" size="icon" onClick={() => navigate(-1)} disabled={salvando} aria-label="Semana anterior">
               <ChevronLeft className="w-5 h-5" />
             </Button>
             <div className="text-center">
               <p className="text-xl font-bold">Semana {semana} — {ano}</p>
               <p className="text-sm text-muted-foreground">{weekDates.start} a {weekDates.end}</p>
-              {saved && (
+              {saved && leituraValida && (
                 <span className="inline-flex items-center gap-1 text-xs text-green-600 font-medium mt-1">
                   <CheckCircle2 className="w-3 h-3" /> Pauta salva
                 </span>
               )}
             </div>
-            <Button variant="ghost" size="icon" onClick={() => navigate(1)}>
+            <Button variant="ghost" size="icon" onClick={() => navigate(1)} disabled={salvando} aria-label="Próxima semana">
               <ChevronRight className="w-5 h-5" />
             </Button>
           </div>
         </CardContent>
       </Card>
 
+      {loading || (!leituraValida && !leitura.erro) ? (
+        <div role="status" className="flex items-center gap-3 rounded-xl border p-4">
+          <div className="w-6 h-6 border-4 border-primary/20 border-t-primary rounded-full animate-spin" />
+          Confirmando leitura da semana {semana}/{ano}… O salvamento está bloqueado.
+        </div>
+      ) : leitura.erro ? (
+        <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 space-y-3">
+          <p className="font-semibold">Pauta indisponível — leitura não confirmada</p>
+          <p className="text-sm">{leitura.erro}</p>
+          <p className="text-sm">Não é possível salvar até confirmar os dados desta semana/ano. Uma falha de leitura não significa que a pauta não existe.</p>
+          <Button variant="outline" onClick={tentarNovamente}>Tentar novamente</Button>
+        </div>
+      ) : (
+        <div role="status" className="rounded-xl border p-4 space-y-2 text-sm">
+          <p>Pauta: leitura confirmada para semana {semana}/{ano}{saved ? '.' : ' — pronta para edição.'}</p>
+          {leitura.bases.map(base => (
+            <p key={base.nome} className={base.origem === 'cache' ? 'text-amber-700' : 'text-muted-foreground'}>
+              {base.nome}: {base.origem === 'cache'
+                ? `cache da última leitura (${base.motivo === 'offline' ? 'sem conexão' : 'servidor indisponível'}); os valores podem estar desatualizados.`
+                : 'dados lidos do servidor.'}
+            </p>
+          ))}
+          {leitura.bases.some(base => base.origem === 'cache') && (
+            <Button variant="outline" onClick={tentarNovamente} disabled={salvando}>Recarregar dados</Button>
+          )}
+        </div>
+      )}
+
+      {leituraValida && <>
       {/* Hastes previstas x colhidas */}
       <HastesComparativo prevHastes={prevHastes} realHastes={realHastes} />
 
@@ -337,7 +444,7 @@ export default function Pautas() {
           previsto={cestosOfertaAuto} prevIsAuto
           enviado={envOferta}
           onEnvChange={(v) => setEnvOferta(v)}
-          saved={saved}
+          saved={saved || salvando}
         />
 
         {/* Ofertas Extras */}
@@ -348,7 +455,7 @@ export default function Pautas() {
               <span className="font-semibold text-sm">Ofertas Extras</span>
               <span className="text-[10px] bg-amber-50 text-amber-600 border border-amber-200 px-1.5 py-0.5 rounded-full">outras variedades</span>
             </div>
-            {!saved && (
+            {!saved && !salvando && (
               <Button size="sm" variant="outline" onClick={() => setModalOfertaOpen(true)} className="gap-1.5 text-xs h-7">
                 <Plus className="w-3 h-3" /> Incluir Oferta
               </Button>
@@ -364,7 +471,7 @@ export default function Pautas() {
                   <span className="text-sm font-medium text-amber-900">{o.variedade}</span>
                   <div className="flex items-center gap-3">
                     <span className="text-sm font-bold text-amber-700">{o.caixas} cx</span>
-                    {!saved && (
+                    {!saved && !salvando && (
                       <button onClick={() => removerOfertaExtra(idx)} className="text-amber-400 hover:text-red-500 transition-colors">
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -423,14 +530,14 @@ export default function Pautas() {
           previsto={cestosMercadoAuto} prevIsAuto
           enviado={envMercado}
           onEnvChange={(v) => setEnvMercado(v)}
-          saved={saved}
+          saved={saved || salvando}
         />
         <DestinoRow
           emoji="💐" label="Buquês"
           previsto={prevBuques} prevIsAuto={false}
           enviado={envBuques}
           onEnvChange={(v, field) => field === "prev" ? setPrevBuques(v) : setEnvBuques(v)}
-          saved={saved}
+          saved={saved || salvando}
         />
 
         {/* Totais */}
@@ -463,7 +570,7 @@ export default function Pautas() {
         <textarea
           value={obs}
           onChange={e => setObs(e.target.value)}
-          disabled={saved}
+          disabled={saved || salvando}
           placeholder="Anotações, decisões tomadas, pendências..."
           rows={4}
           className="w-full rounded-lg border border-input bg-transparent px-3 py-2 text-sm shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring resize-none disabled:opacity-60"
@@ -473,13 +580,13 @@ export default function Pautas() {
       {/* Botões */}
       <div className="flex gap-3 justify-end pb-6">
         {saved && (
-          <Button variant="outline" onClick={() => setSaved(false)} className="gap-2">
+          <Button variant="outline" onClick={() => setSaved(false)} className="gap-2" disabled={salvando}>
             <Edit2 className="w-4 h-4" /> Editar
           </Button>
         )}
-        <Button onClick={handleSalvar} className="gap-2" disabled={saved}>
+        <Button onClick={handleSalvar} className="gap-2" disabled={saved || salvando || !leituraValida}>
           <Save className="w-4 h-4" />
-          {saved ? "Salvo" : "Salvar Pauta"}
+          {salvando ? "Salvando…" : saved ? "Salvo" : "Salvar Pauta"}
         </Button>
       </div>
 
@@ -551,6 +658,7 @@ export default function Pautas() {
           </div>
         </DialogContent>
       </Dialog>
+      </>}
 
     </div>
   );

@@ -201,15 +201,26 @@ export function construirAnaliseColheita(colheitas = [], descartes = [], filtros
   })).sort((a, b) => a.variedade.localeCompare(b.variedade, "pt-BR"));
   const resumo = resumirGrupo(filtradas, descartados);
   const porMes = MESES_PT_BR.map((mes, i) => ({ mes_numero: i + 1, mes, ...resumirGrupo(filtradas.filter((r) => metadados.data(r.data_colheita).mes === i), descartados.filter((r) => metadados.data(r.data_descarte).mes === i)) }))
-    .map((r) => ({ ...r, participacao_anual_pct: resumo.hastes_colhidas > 0 ? r.hastes_colhidas / resumo.hastes_colhidas * 100 : 0 }));
+    .map((r) => ({ ...r, participacao_anual_pct: resumo.hastes_colhidas > 0 ? r.hastes_colhidas / resumo.hastes_colhidas * 100 : null }));
   const porSemana = agrupar((r) => metadados.semanaISO(r.data_colheita || r.data_descarte)).map((r) => ({ ...r, semana: r.chave })).sort((a, b) => a.chave.localeCompare(b.chave));
   const porOrigem = agrupar((r) => `${origemRegistro(r)}|${metadados.cultura(r)}|${chaveNome(r.variedade)}`, (grupo) => ({
     origem: origemRegistro(grupo.primeiro), cultura: metadados.cultura(grupo.primeiro), variedade: nomeCanonicamenteNormalizado(grupo.primeiro.variedade),
   }));
   const porDiaSemana = DIAS_SEMANA.map((dia) => ({ ...dia, ...resumirGrupo(filtradas.filter((r) => metadados.data(r.data_colheita).diaSemana === dia.numero), []), registros: filtradas.filter((r) => metadados.data(r.data_colheita).diaSemana === dia.numero).length }));
   const ciclosDisponiveis = [...new Map(colheitasPeriodo.map(resolverCiclo).filter(Boolean).map((c) => [c.id, c])).values()];
+  // O seletor continua amplo, mas a base exportada acompanha as colheitas após
+  // todos os filtros, inclusive o ciclo. Mantemos as demais variedades do mesmo
+  // local/data para permitir auditar o denominador do rateio de área.
+  const locaisDatasAssociados = new Map();
+  filtradas.forEach((r) => {
+    const associado = resolverCiclo(r);
+    if (!associado) return;
+    if (!locaisDatasAssociados.has(associado.local)) locaisDatasAssociados.set(associado.local, new Set());
+    locaisDatasAssociados.get(associado.local).add(associado.data_plantio);
+  });
+  const basePlantios = lista(plantios).filter((p) => locaisDatasAssociados.get(chaveCanteiro(p))?.has(p.data_plantio));
   return { filtros, resumo, porVariedade, porMes, porSemana, porOrigem, porDiaSemana, ciclosDisponiveis,
-    bases: { colheitas: filtradas, descartes: descartados, plantios: lista(plantios).filter((p) => ciclosDisponiveis.some((c) => c.local === chaveCanteiro(p) && c.data_plantio === p.data_plantio)) },
+    bases: { colheitas: filtradas, descartes: descartados, plantios: basePlantios },
     validacoes: { colheitas_nao_classificadas: colheitasPeriodo.filter((r) => metadados.cultura(r) === "nao_classificada"), descartes_nao_classificados: descartesPeriodo.filter((r) => metadados.cultura(r) === "nao_classificada"),
       colheitas_sem_plantio: filtradas.filter((r) => comCiclo(r) && !resolverCiclo(r)),
       datas_invalidas: [...lista(colheitas).filter((r) => !dataValida(r.data_colheita)).map((r) => ({ ...r, tipo: "Colheita" })), ...lista(descartes).filter((r) => !dataValida(r.data_descarte)).map((r) => ({ ...r, tipo: "Descarte" }))] } };

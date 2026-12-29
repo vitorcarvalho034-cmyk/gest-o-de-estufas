@@ -87,11 +87,12 @@ export default function DadosColheita() {
     try {
       // O histórico anterior identifica a primeira colheita real, mesmo quando o
       // relatório consulta outro ano. Os filtros são aplicados no motor.
-      const [colheitas, descartes, plantios] = await Promise.all([colheitasAPI.listAll(), descartesAPI.listAll(), plantiosAPI.listAll()]);
+      // A base auditável preserva campos originais; o motor calcula as hastes.
+      const [colheitas, descartes, plantios] = await Promise.all([colheitasAPI.listAllRaw(), descartesAPI.listAll(), plantiosAPI.listAll()]);
       if (id !== pedido.current) return;
       setDados({ colheitas, descartes, plantios });
       setCache(["cache_colheitas_completo_todos", "cache_descartes_completo_todos", "cache_plantios_completo_todos"].some((chave) => obterStatusLeitura(chave)?.origem === "cache"));
-    } catch (e) { if (id === pedido.current) setErro(e.message || "Não foi possível carregar a base completa. Tente novamente com conexão."); }
+    } catch (e) { if (id === pedido.current) setErro(`Não foi possível carregar a base completa. ${e.message || ""} Tente novamente com conexão.`); }
     finally { if (id === pedido.current) setCarregando(false); }
   };
   useEffect(() => { carregar(); return () => { pedido.current += 1; }; }, []);

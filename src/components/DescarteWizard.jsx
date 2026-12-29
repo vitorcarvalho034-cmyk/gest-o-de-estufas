@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { canteirosAPI, descartesAPI } from "@/api/supabaseClient";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -9,6 +9,15 @@ import { Trash2, ChevronRight, ChevronLeft, Check, MapPin, Leaf, AlertTriangle, 
 import { toast } from "sonner";
 import { getVaosArray } from "@/lib/estufasConfig";
 import { enqueue } from "@/lib/offlineQueue";
+import { dataLocalHoje, dataCivilValida } from "@/lib/calendarioISO";
+
+function novoFormulario() {
+  return {
+    estufa: "", lado: "", vao: "", canteiro: "",
+    variedade: "", quantidade: "", motivo: "", observacao: "",
+    data_descarte: dataLocalHoje(),
+  };
+}
 
 const MOTIVOS = [
   { label: "Doença", icon: AlertTriangle, color: "text-red-600", active: "bg-red-500 text-white border-red-500" },
@@ -230,12 +239,22 @@ function StepConfirm({ form, onChange }) {
 export default function DescarteWizard({ open, onClose, onSaved }) {
   const [step, setStep] = useState(0);
   const [saving, setSaving] = useState(false);
+  const salvando = useRef(false);
+  const operacaoConfirmada = useRef(false);
+  const resultadoDesconhecido = useRef(false);
+  const [confirmado, setConfirmado] = useState(false);
+  const [erroSalvamento, setErroSalvamento] = useState("");
   const [variedades, setVariedades] = useState([]);
-  const [form, setForm] = useState({
-    estufa: "", lado: "", vao: "", canteiro: "",
-    variedade: "", quantidade: "", motivo: "", observacao: "",
-    data_descarte: new Date().toISOString().split("T")[0],
-  });
+  const [form, setForm] = useState(novoFormulario);
+
+  useEffect(() => {
+    if (open) {
+      operacaoConfirmada.current = false;
+      resultadoDesconhecido.current = false;
+      setConfirmado(false);
+      setErroSalvamento("");
+    }
+  }, [open]);
 
   useEffect(() => {
     if (form.estufa && form.lado && form.vao && form.canteiro) {
@@ -263,11 +282,26 @@ export default function DescarteWizard({ open, onClose, onSaved }) {
     if (step === 0) return form.estufa && form.lado && form.vao && form.canteiro;
     if (step === 1) return form.variedade.trim().length > 0;
     if (step === 2) return form.motivo && parseInt(form.quantidade) > 0;
-    return true;
+    return dataCivilValida(form.data_descarte);
   }
 
   async function handleSave() {
-    setSaving(true);
+    if (salvando.current || operacaoConfirmada.current) return;
+    if (!dataCivilValida(form.data_descarte)) {
+      toast.error("Informe uma data de descarte válida.");
+      return;
+    }
+    if (!form.estufa || !form.lado || !form.vao || !form.canteiro || !form.variedade.trim() || !form.motivo || !(parseInt(form.quantidade) > 0)) {
+      toast.error("Preencha local, variedade, motivo e quantidade de mudas.");
+      return;
+    }
+    const offline = !navigator.onLine;
+    if (offline && resultadoDesconhecido.current) {
+      const mensagem = "A tentativa online anterior não foi confirmada. Ela não será adicionada à fila offline, pois pode já ter sido gravada. Reconecte-se e confira a lista antes de tentar novamente.";
+      setErroSalvamento(mensagem);
+      toast.error(mensagem);
+      return;
+    }
     const data = {
       estufa: parseInt(form.estufa), lado: form.lado,
       vao: parseInt(form.vao), canteiro: parseInt(form.canteiro),
@@ -275,29 +309,60 @@ export default function DescarteWizard({ open, onClose, onSaved }) {
       motivo: form.motivo, observacao: form.observacao,
       data_descarte: form.data_descarte,
     };
-    const offline = !navigator.onLine;
-    if (offline) {
-      enqueue('Descarte', data);
-      window.dispatchEvent(new Event('offline-queue-updated'));
-      toast.success(`📴 ${form.quantidade} mudas salvas offline — serão sincronizadas quando houver conexão`);
-    } else {
-      await descartesAPI.create(data);
-      toast.success(`🗑️ ${form.quantidade} mudas descartadas — ${form.motivo}`);
+    salvando.current = true;
+    setSaving(true);
+    setErroSalvamento("");
+    try {
+      if (offline) {
+        enqueue('Descarte', data);
+      } else {
+        await descartesAPI.create(data);
+      }
+      operacaoConfirmada.current = true;
+      resultadoDesconhecido.current = false;
+      setConfirmado(true);
+    } catch (error) {
+      resultadoDesconhecido.current = !offline;
+      const mensagem = offline
+        ? `Não foi possível salvar na fila offline: ${error?.message || "falha no dispositivo"}. Seu formulário foi mantido; tente novamente.`
+        : `Operação não confirmada: ${error?.message || "falha de conexão"}. O servidor pode ter recebido o descarte. Confira a lista antes de tentar novamente para evitar duplicidade. Seu formulário foi mantido e nada foi adicionado à fila offline.`;
+      setErroSalvamento(mensagem);
+      toast.error(mensagem);
+      return;
+    } finally {
+      salvando.current = false;
+      setSaving(false);
     }
-    setSaving(false);
-    handleClose();
-    onSaved();
+
+    // A gravação/fila já foi confirmada. Falhas de atualização da tela não autorizam novo envio.
+    try {
+      if (offline) {
+        window.dispatchEvent(new Event('offline-queue-updated'));
+        toast.success(`${form.quantidade} mudas salvas offline — serão sincronizadas quando houver conexão`);
+      } else {
+        toast.success(`${form.quantidade} mudas descartadas — ${form.motivo}`);
+      }
+      await onSaved?.();
+    } catch (error) {
+      toast.error(`${offline ? "Descarte salvo na fila offline" : "Descarte confirmado no servidor"}, mas não foi possível atualizar a tela: ${error?.message || "falha de atualização"}. Não envie novamente; atualize a lista.`);
+    }
+    try {
+      handleClose();
+    } catch (error) {
+      toast.error(`O descarte já foi salvo, mas não foi possível fechar a janela: ${error?.message || "falha da tela"}. Não envie novamente.`);
+    }
   }
 
   function handleClose() {
+    if (salvando.current) return;
     setStep(0);
-    setForm({ estufa: "", lado: "", vao: "", canteiro: "", variedade: "", quantidade: "", motivo: "", observacao: "", data_descarte: new Date().toISOString().split("T")[0] });
+    setForm(novoFormulario());
     setVariedades([]);
     onClose();
   }
 
   return (
-    <Dialog open={open} onOpenChange={handleClose}>
+    <Dialog open={open} onOpenChange={(isOpen) => { if (!isOpen) handleClose(); }}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
@@ -311,20 +376,21 @@ export default function DescarteWizard({ open, onClose, onSaved }) {
           {step === 2 && <StepDescarte form={form} onChange={updateForm} />}
           {step === 3 && <StepConfirm form={form} onChange={updateForm} />}
         </div>
+        {erroSalvamento && <p role="alert" className="text-sm text-destructive">{erroSalvamento}</p>}
         <div className="flex gap-2 mt-4">
           {step > 0 && (
-            <Button variant="outline" onClick={() => setStep((s) => s - 1)} className="gap-1">
+            <Button variant="outline" disabled={saving || confirmado} onClick={() => setStep((s) => s - 1)} className="gap-1">
               <ChevronLeft className="w-4 h-4" /> Voltar
             </Button>
           )}
           <div className="flex-1" />
           {step < 3 ? (
-            <Button onClick={() => setStep((s) => s + 1)} disabled={!canProceed()} variant="destructive" className="gap-1">
+            <Button onClick={() => setStep((s) => s + 1)} disabled={saving || confirmado || !canProceed()} variant="destructive" className="gap-1">
               Próximo <ChevronRight className="w-4 h-4" />
             </Button>
           ) : (
-            <Button variant="destructive" onClick={handleSave} disabled={saving} className="gap-2">
-              <Check className="w-4 h-4" /> {saving ? "Salvando..." : "Confirmar Descarte"}
+            <Button variant="destructive" onClick={handleSave} disabled={saving || confirmado || !canProceed()} className="gap-2">
+              <Check className="w-4 h-4" /> {saving ? "Salvando..." : confirmado ? "Descarte salvo" : erroSalvamento ? "Tentar novamente" : "Confirmar Descarte"}
             </Button>
           )}
         </div>

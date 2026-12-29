@@ -1,10 +1,11 @@
-import { useState, useEffect } from "react";
-import { colheitasAPI, canteirosAPI } from "@/api/supabaseClient";
+import { useState, useEffect, useRef } from "react";
+import { colheitasAPI, canteirosAPI, obterStatusLeitura } from "@/api/supabaseClient";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Scissors, Check, Loader2, ChevronDown, ChevronUp, WifiOff, Leaf } from "lucide-react";
 import { toast } from "sonner";
 import moment from "moment";
+import { dataLocalHoje, dataCivilValida } from "@/lib/calendarioISO";
 import { enqueue } from "@/lib/offlineQueue";
 import { getHastesPorCesto } from "@/lib/colheitaHastes";
 
@@ -14,7 +15,7 @@ function cacheCanteiros(list) {
   try { localStorage.setItem(CANTEIROS_CACHE_KEY, JSON.stringify(list)); } catch { /* quota */ }
 }
 function getCanteirosCache() {
-  try { return JSON.parse(localStorage.getItem(CANTEIROS_CACHE_KEY) || "[]"); } catch { return []; }
+  try { const dados = JSON.parse(localStorage.getItem(CANTEIROS_CACHE_KEY) || "[]"); return Array.isArray(dados) ? dados : []; } catch { return []; }
 }
 
 const DESTINOS = {
@@ -36,13 +37,18 @@ function getWeekNumber(date) {
 export default function ColheitaLoteDialog({ open, onClose, onSaved }) {
   const [estufa, setEstufa] = useState("");
   const [destino, setDestino] = useState("");
-  const [data, setData] = useState(new Date().toISOString().split("T")[0]);
+  const [data, setData] = useState(dataLocalHoje());
   const [canteiros, setCanteiros] = useState([]);
   const [entradas, setEntradas] = useState({}); // { canteiro_id: { cestos: "", variedade: "" } }
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(false);
   const [expandidos, setExpandidos] = useState({}); // { "lado-vao": true }
   const [isOffline, setIsOffline] = useState(!navigator.onLine);
+
+  const [avisoLeitura, setAvisoLeitura] = useState("");
+  const [revisaoLeitura, setRevisaoLeitura] = useState(0);
+  const contextoCarregado = useRef("");
+  const salvandoRef = useRef(false);
 
   // Monitorar conexão
   useEffect(() => {
@@ -58,9 +64,10 @@ export default function ColheitaLoteDialog({ open, onClose, onSaved }) {
 
   useEffect(() => {
     if (!open) {
+      contextoCarregado.current = "";
       setEstufa("");
       setDestino("");
-      setData(new Date().toISOString().split("T")[0]);
+      setData(dataLocalHoje());
       setCanteiros([]);
       setEntradas({});
       setExpandidos({});
@@ -75,33 +82,69 @@ export default function ColheitaLoteDialog({ open, onClose, onSaved }) {
   }, [estufa]);
 
   useEffect(() => {
-    if (!estufa) return;
+    let ativo = true;
+    if (!open || !estufa) { setLoading(false); return () => { ativo = false; }; }
     setLoading(true);
+    setAvisoLeitura("");
     async function loadCanteiros() {
-      let list = [];
+      const cacheProprio = getCanteirosCache();
+      let list;
+      let aviso = "";
       try {
-        list = await canteirosAPI.list();
-        cacheCanteiros(list); // atualiza cache
+        // O cache próprio offline não depende de um fallback vazio da API.
+        if (!navigator.onLine && cacheProprio.length) {
+          list = cacheProprio;
+          aviso = "Canteiros em cache local (offline); podem estar desatualizados.";
+        } else {
+          list = await canteirosAPI.list();
+          const status = obterStatusLeitura("cache_canteiros");
+          if (!Array.isArray(list) || status?.origem === "indisponivel") throw new Error("Canteiros indisponíveis");
+          if (status?.origem === "cache") aviso = "Canteiros em cache; podem estar desatualizados.";
+          // Nunca substitui a cópia própria por vazio sem leitura confiável.
+          if (!list.length && !["servidor", "cache"].includes(status?.origem)) {
+            if (cacheProprio.length) { list = cacheProprio; aviso = "Leitura indisponível; usando cache local de canteiros."; }
+            else throw new Error("Sem dados confiáveis de canteiros");
+          }
+          if (ativo && (status?.origem === "servidor" || list.length)) cacheCanteiros(list);
+        }
       } catch {
-        // offline ou erro de rede — usa cache
-        list = getCanteirosCache();
-        if (list.length > 0) toast.info("📴 Usando dados em cache (modo offline)");
+        if (!ativo) return;
+        if (cacheProprio.length) { list = cacheProprio; aviso = "Falha de leitura; usando cache local de canteiros."; }
+        else if (contextoCarregado.current === estufa) {
+          setAvisoLeitura("Falha ao atualizar; mantendo canteiros anteriores desta estufa.");
+          setLoading(false);
+          return;
+        } else {
+          setAvisoLeitura("Canteiros indisponíveis para esta estufa. Tente novamente; isto não significa lista vazia.");
+          setLoading(false);
+          return;
+        }
       }
+      if (!ativo) return;
       const filtrados = list.filter(c => c.estufa === parseInt(estufa));
+      const mesmoContexto = contextoCarregado.current === estufa;
       setCanteiros(filtrados);
-      const init = {};
-      filtrados.forEach(c => {
-        const varPrincipal = c.variedades?.[0]?.variedade || c.variedades?.[0]?.nome || "";
-        init[c.id] = { cestos: "", variedade: varPrincipal };
+      setEntradas(anteriores => {
+        const init = {};
+        filtrados.forEach(c => {
+          const varPrincipal = c.variedades?.[0]?.variedade || c.variedades?.[0]?.nome || "";
+          init[c.id] = mesmoContexto && anteriores[c.id] ? anteriores[c.id] : { cestos: "", variedade: varPrincipal };
+        });
+        return init;
       });
-      setEntradas(init);
+      contextoCarregado.current = estufa;
+      setAvisoLeitura(aviso);
       setLoading(false);
     }
     loadCanteiros();
-  }, [estufa]);
+    return () => { ativo = false; };
+  }, [open, estufa, revisaoLeitura]);
+
+  const contextoPronto = contextoCarregado.current === estufa && !!estufa;
+  const bloqueado = loading || !contextoPronto || saving;
 
   // Agrupar canteiros por lado e vão
-  const grupos = canteiros.reduce((acc, c) => {
+  const grupos = (contextoPronto ? canteiros : []).reduce((acc, c) => {
     const key = `${c.lado}-${c.vao}`;
     if (!acc[key]) acc[key] = { lado: c.lado, vao: c.vao, canteiros: [] };
     acc[key].canteiros.push(c);
@@ -118,15 +161,18 @@ export default function ColheitaLoteDialog({ open, onClose, onSaved }) {
   }
 
   function updateCestos(canteiroId, valor) {
+    if (bloqueado || salvandoRef.current) return;
     setEntradas(prev => ({ ...prev, [canteiroId]: { ...prev[canteiroId], cestos: valor } }));
   }
 
   function updateVariedade(canteiroId, valor) {
+    if (bloqueado || salvandoRef.current) return;
     setEntradas(prev => ({ ...prev, [canteiroId]: { ...prev[canteiroId], variedade: valor } }));
   }
 
   // Preencher todos os canteiros de um vão com o mesmo valor
   function preencherVao(canteiroIds, valor) {
+    if (bloqueado || salvandoRef.current) return;
     setEntradas(prev => {
       const novo = { ...prev };
       canteiroIds.forEach(id => { novo[id] = { ...novo[id], cestos: valor }; });
@@ -149,80 +195,88 @@ export default function ColheitaLoteDialog({ open, onClose, onSaved }) {
   );
 
   async function handleSalvar() {
+    if (loading || !contextoPronto || salvandoRef.current) return;
+    if (!dataCivilValida(data)) { toast.error("Informe uma data de colheita válida (AAAA-MM-DD)."); return; }
     if (!destino) { toast.error("Selecione o destino!"); return; }
     if (preenchidos === 0) { toast.error("Preencha pelo menos um canteiro!"); return; }
 
+    salvandoRef.current = true;
     setSaving(true);
-    const semana = getWeekNumber(data);
-    const offline = !navigator.onLine;
+    try {
+      const semana = getWeekNumber(data);
+      const offline = !navigator.onLine;
 
-    // Montar lista de colheitas
-    const colheitasParaSalvar = canteiros
-      .filter(c => parseInt(entradas[c.id]?.cestos) > 0)
-      .map(c => ({
-        estufa: c.estufa,
-        lado: c.lado,
-        vao: c.vao,
-        canteiro: c.numero,
-        variedade: entradas[c.id].variedade || "—",
-        destino,
-        cestos: parseInt(entradas[c.id].cestos),
-        hastes: parseInt(entradas[c.id].cestos) * getHastesDaEntrada(entradas[c.id]),
-        data_colheita: data,
-        semana,
-      }));
+      // Montar lista de colheitas
+      const colheitasParaSalvar = canteiros
+        .filter(c => parseInt(entradas[c.id]?.cestos) > 0)
+        .map(c => ({
+          estufa: c.estufa,
+          lado: c.lado,
+          vao: c.vao,
+          canteiro: c.numero,
+          variedade: entradas[c.id].variedade || "—",
+          destino,
+          cestos: parseInt(entradas[c.id].cestos),
+          hastes: parseInt(entradas[c.id].cestos) * getHastesDaEntrada(entradas[c.id]),
+          data_colheita: data,
+          semana,
+        }));
 
-    if (offline) {
-      // Modo offline: enfileirar tudo no localStorage
-      colheitasParaSalvar.forEach(col => enqueue("Colheita", col));
-      window.dispatchEvent(new Event("offline-queue-updated"));
-      setSaving(false);
-      toast.success(
-        `📴 ${colheitasParaSalvar.length} colheitas salvas offline — ${totalCestos} cestos, ${totalHastes.toLocaleString("pt-BR")} hastes. Serão sincronizadas ao reconectar.`
-      );
-      onSaved();
-      onClose();
-      return;
-    }
-
-    // Modo online: salvar no Supabase
-    let salvos = 0;
-    let erros = 0;
-    const promessas = colheitasParaSalvar.map(async (col) => {
-      try {
-        await colheitasAPI.create(col);
-        salvos++;
-      } catch {
-        // Falhou durante envio — enfileira para retry
-        enqueue("Colheita", col);
-        erros++;
+      if (offline) {
+        // Modo offline: enfileirar tudo no localStorage
+        colheitasParaSalvar.forEach(col => enqueue("Colheita", col));
+        window.dispatchEvent(new Event("offline-queue-updated"));
+        toast.success(
+          `📴 ${colheitasParaSalvar.length} colheitas salvas offline — ${totalCestos} cestos, ${totalHastes.toLocaleString("pt-BR")} hastes. Serão sincronizadas ao reconectar.`
+        );
+        onSaved();
+        onClose();
+        return;
       }
-    });
 
-    await Promise.all(promessas);
-    setSaving(false);
+      // Modo online: salvar no Supabase
+      let salvos = 0;
+      let erros = 0;
+      const promessas = colheitasParaSalvar.map(async (col) => {
+        try {
+          await colheitasAPI.create(col);
+          salvos++;
+        } catch {
+          // Falhou durante envio — enfileira para retry
+          enqueue("Colheita", col);
+          erros++;
+        }
+      });
 
-    if (erros === 0) {
-      toast.success(`✂️ ${salvos} colheitas registradas — ${totalCestos} cestos, ${totalHastes.toLocaleString("pt-BR")} hastes`);
-      onSaved();
-      onClose();
-    } else if (salvos > 0) {
-      // Dispara sync imediato para tentar enviar os que falharam
-      window.dispatchEvent(new Event("offline-queue-updated"));
-      toast.warning(`✂️ ${salvos} salvas · ${erros} na fila — sincronizando...`);
-      onSaved();
-      onClose();
-    } else {
-      // Dispara sync imediato — pode ser falha transitória de rede
-      window.dispatchEvent(new Event("offline-queue-updated"));
-      toast.warning(`⚠️ ${erros} colheitas na fila — sincronizando...`);
-      onSaved();
-      onClose();
+      await Promise.all(promessas);
+
+      if (erros === 0) {
+        toast.success(`✂️ ${salvos} colheitas registradas — ${totalCestos} cestos, ${totalHastes.toLocaleString("pt-BR")} hastes`);
+        onSaved();
+        onClose();
+      } else if (salvos > 0) {
+        // Dispara sync imediato para tentar enviar os que falharam
+        window.dispatchEvent(new Event("offline-queue-updated"));
+        toast.warning(`✂️ ${salvos} salvas · ${erros} na fila — sincronizando...`);
+        onSaved();
+        onClose();
+      } else {
+        // Dispara sync imediato — pode ser falha transitória de rede
+        window.dispatchEvent(new Event("offline-queue-updated"));
+        toast.warning(`⚠️ ${erros} colheitas na fila — sincronizando...`);
+        onSaved();
+        onClose();
+      }
+    } catch (error) {
+      toast.error(`Erro ao salvar colheitas: ${error.message}`);
+    } finally {
+      salvandoRef.current = false;
+      setSaving(false);
     }
   }
 
   return (
-    <Dialog open={open} onOpenChange={onClose}>
+    <Dialog open={open} onOpenChange={() => { if (!salvandoRef.current) onClose(); }}>
       <DialogContent className="sm:max-w-2xl max-h-[90vh] flex flex-col" onInteractOutside={(e) => e.preventDefault()}>
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
@@ -237,7 +291,7 @@ export default function ColheitaLoteDialog({ open, onClose, onSaved }) {
         </DialogHeader>
 
         {/* Configurações */}
-        <div className="grid grid-cols-3 gap-3 shrink-0">
+        <fieldset disabled={saving} className="grid grid-cols-3 gap-3 shrink-0">
           {/* Estufa */}
           <div>
             <p className="text-xs font-medium text-muted-foreground mb-1">Estufa</p>
@@ -295,10 +349,15 @@ export default function ColheitaLoteDialog({ open, onClose, onSaved }) {
               className="w-full border rounded-lg px-2 py-1.5 text-sm bg-background"
             />
           </div>
-        </div>
+        </fieldset>
+        {!dataCivilValida(data) && <p role="alert" className="text-xs text-red-600">Informe uma data de colheita válida.</p>}
+        {avisoLeitura && <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900">
+          <p>{avisoLeitura}</p>
+          <Button variant="outline" size="sm" disabled={loading || saving} onClick={() => setRevisaoLeitura(r => r + 1)}>Tentar novamente</Button>
+        </div>}
 
         {/* Resumo */}
-        {preenchidos > 0 && destino && (
+        {contextoPronto && preenchidos > 0 && destino && (
           <div className="flex gap-4 bg-primary/5 rounded-lg px-3 py-2 text-sm shrink-0">
             <span className="font-medium">{preenchidos} canteiros</span>
             <span className="text-muted-foreground">·</span>
@@ -309,7 +368,7 @@ export default function ColheitaLoteDialog({ open, onClose, onSaved }) {
         )}
 
         {/* Lista de vãos */}
-        <div className="flex-1 overflow-y-auto space-y-2 min-h-0">
+        <fieldset disabled={bloqueado} className="flex-1 overflow-y-auto space-y-2 min-h-0">
           {loading && (
             <div className="flex items-center justify-center py-8">
               <Loader2 className="w-6 h-6 animate-spin text-primary" />
@@ -320,7 +379,7 @@ export default function ColheitaLoteDialog({ open, onClose, onSaved }) {
             <p className="text-center text-muted-foreground text-sm py-8">Selecione uma estufa para começar</p>
           )}
 
-          {gruposOrdenados.map(({ lado, vao, canteiros: cants }) => {
+          {!loading && contextoPronto && gruposOrdenados.map(({ lado, vao, canteiros: cants }) => {
             const key = `${lado}-${vao}`;
             const aberto = expandidos[key] !== false; // aberto por padrão
             const totalVao = cants.reduce((s, c) => s + (parseInt(entradas[c.id]?.cestos) || 0), 0);
@@ -400,7 +459,7 @@ export default function ColheitaLoteDialog({ open, onClose, onSaved }) {
                           </div>
                           {parseInt(entrada.cestos) > 0 && destino && (
                             <span className="text-xs text-muted-foreground w-16 text-right">
-                              {(parseInt(entrada.cestos) * hastesPorCesto).toLocaleString("pt-BR")} h
+                              {(parseInt(entrada.cestos) * getHastesDaEntrada(entrada)).toLocaleString("pt-BR")} h
                             </span>
                           )}
                         </div>
@@ -411,14 +470,14 @@ export default function ColheitaLoteDialog({ open, onClose, onSaved }) {
               </div>
             );
           })}
-        </div>
+        </fieldset>
 
         {/* Botões */}
         <div className="flex gap-2 shrink-0 pt-2 border-t">
-          <Button variant="outline" onClick={onClose} className="flex-1">Cancelar</Button>
+          <Button variant="outline" onClick={onClose} disabled={saving} className="flex-1">Cancelar</Button>
           <Button
             onClick={handleSalvar}
-            disabled={saving || preenchidos === 0 || !destino}
+            disabled={bloqueado || preenchidos === 0 || !destino || !dataCivilValida(data)}
             className="flex-1 gap-2"
           >
             {saving ? (

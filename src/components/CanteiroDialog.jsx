@@ -5,10 +5,10 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Archive, AlertTriangle, Leaf, Scissors } from "lucide-react";
-import { canteirosAPI, colheitasAPI, descartesAPI, plantiosAPI, obterStatusLeitura } from "@/api/supabaseClient";
+import { supabase, canteirosAPI, colheitasAPI, descartesAPI, plantiosAPI, obterStatusLeitura } from "@/api/supabaseClient";
 import { getHastesColheita, numeroSeguro } from "@/lib/colheitaHastes";
 import { normalizarVariedade } from "@/lib/coresVariedades";
-import { isFlorContinua, prepararFechamentoCanteiro } from "@/lib/regrasPlantio";
+import { isFlorContinua, lerRegistrosPlantioConfiaveis, prepararFechamentoCanteiro } from "@/lib/regrasPlantio";
 import { estimarPrevisaoColheita } from "@/lib/ciclosEstufas";
 import { toast } from "sonner";
 import moment from "moment";
@@ -57,6 +57,22 @@ function PrevisaoResumo({ previsao }) {
 const nomeVariedade = (item) => String(item?.nome || item?.variedade || "").trim();
 const chaveVariedade = (nome) => String(normalizarVariedade(String(nome || ""))).toLocaleLowerCase("pt-BR");
 const dataValida = (data) => typeof data === "string" && moment(data, "YYYY-MM-DD", true).isValid();
+
+// Comparar o ciclo e a ocupação, sem depender da ordem das variedades ou
+// da representação numérica do servidor. Não recalcular nem corrigir quantidades.
+function assinaturaOcupacaoFinalizacao(canteiro) {
+  return JSON.stringify([
+    Number(canteiro.estufa), String(canteiro.lado || "").trim().toUpperCase(),
+    Number(canteiro.vao), Number(canteiro.numero ?? canteiro.canteiro),
+    canteiro.total_mudas == null ? null : Number(canteiro.total_mudas),
+    canteiro.tipo_cultura || null, canteiro.data_plantio || null,
+    canteiro.data_plantio_ultimo || null, canteiro.data_finalizacao || null,
+    canteiro.variedades.map(v => JSON.stringify([
+      v.id ?? null, chaveVariedade(nomeVariedade(v)),
+      v.quantidade == null ? null : Number(v.quantidade),
+    ])).sort(),
+  ]);
+}
 
 // Um canteiro misto com Girassol nunca é tratado inteiramente como contínuo.
 export function isFixo(canteiro) {
@@ -116,6 +132,7 @@ export default function CanteiroDialog({ canteiro, open, onClose, onSaved, dados
   const [erroLeitura, setErroLeitura] = useState("");
   const [avisoLeitura, setAvisoLeitura] = useState("");
   const leituraAtual = useRef(0);
+  const finalizacaoEmCurso = useRef(false);
   const [showDescarte, setShowDescarte] = useState(false);
   const [descarteForm, setDescarteForm] = useState({ variedade: "", quantidade: "", motivo: "Qualidade", observacao: "" });
   const [showFinalizarConfirm, setShowFinalizarConfirm] = useState(false);
@@ -182,6 +199,7 @@ export default function CanteiroDialog({ canteiro, open, onClose, onSaved, dados
   const diasDesdeP = plantioData ? moment().diff(moment(plantioData), "days") : null;
 
   async function finalizarVao() {
+    if (finalizacaoEmCurso.current) return;
     // A fila existente sincroniza lançamentos, não updates de Canteiro.
     // Nunca anunciar uma finalização salva que não poderá ser sincronizada.
     if (!navigator.onLine) {
@@ -190,27 +208,52 @@ export default function CanteiroDialog({ canteiro, open, onClose, onSaved, dados
       toast.warning(mensagem, { duration: 6000 });
       return;
     }
+    finalizacaoEmCurso.current = true;
     setAvisoFinalizacao("");
     setSaving(true);
     try {
+      if (canteiro?.id == null || !Array.isArray(canteiro.variedades)) {
+        throw new Error("Identificação ou ocupação do canteiro indisponível. Atualize a página antes de finalizar.");
+      }
+      // get consulta o servidor pelo ID, sem cache/fallback. As listas exibidas
+      // no diálogo são apenas informativas e nunca autorizam este update.
+      const assinaturaExibida = assinaturaOcupacaoFinalizacao(canteiro);
+      const atual = await canteirosAPI.get(canteiro.id);
+      if (!atual || atual.id !== canteiro.id || !Array.isArray(atual.variedades)) {
+        throw new Error("Canteiro não encontrado ou identidade inválida. Atualize a página antes de finalizar.");
+      }
+      if (assinaturaOcupacaoFinalizacao(atual) !== assinaturaExibida) {
+        throw new Error("A identidade, o ciclo ou a ocupação deste canteiro mudou no servidor. Atualize a página e confira o canteiro antes de finalizar; nenhuma finalização foi gravada.");
+      }
+      if (!navigator.onLine) throw new Error("A conexão foi interrompida. Reconecte-se e atualize o canteiro antes de finalizar; nenhuma finalização foi gravada.");
+      const local = { estufa: atual.estufa, lado: atual.lado, vao: atual.vao, canteiro: atual.numero ?? atual.canteiro };
+      const [plantios, colheitas, descartes] = await Promise.all([
+        lerRegistrosPlantioConfiaveis(supabase, "plantios", local),
+        lerRegistrosPlantioConfiaveis(supabase, "colheitas", local),
+        lerRegistrosPlantioConfiaveis(supabase, "descartes", local),
+      ]);
+      if (![plantios, colheitas, descartes].every(Array.isArray)) {
+        throw new Error("Histórico completo indisponível. Atualize a página antes de finalizar; nenhuma finalização foi gravada.");
+      }
+      if (!navigator.onLine) throw new Error("A conexão foi interrompida. Reconecte-se e atualize o canteiro antes de finalizar; nenhuma finalização foi gravada.");
       // Fechar somente o ciclo de Crisântemo/Girassol; flores contínuas e
       // suas quantidades permanecem ocupando o canteiro.
       const fechamento = prepararFechamentoCanteiro(
-        canteiro,
-        dadosLidos?.plantios || [],
-        dadosLidos?.colheitas || [],
-        dadosLidos?.descartes || [],
+        atual,
+        plantios,
+        colheitas,
+        descartes,
       );
       const historicoPayload = {
         ...fechamento,
         observacao_finalizacao: obsFinalizacao || fechamento.observacao_finalizacao,
       };
 
-      await canteirosAPI.update(canteiro.id, historicoPayload);
+      if (!navigator.onLine) throw new Error("A conexão foi interrompida. Reconecte-se e atualize o canteiro antes de finalizar; nenhuma finalização foi gravada.");
+      await canteirosAPI.update(atual.id, historicoPayload);
       toast.success(historicoPayload.variedades?.length
         ? "Ciclo finalizado! Histórico salvo e flores contínuas preservadas."
         : "Ciclo finalizado! Histórico salvo e canteiro liberado para novo plantio.");
-      setSaving(false);
       setShowFinalizarConfirm(false);
       onSaved();
       onClose();
@@ -218,6 +261,8 @@ export default function CanteiroDialog({ canteiro, open, onClose, onSaved, dados
       const mensagem = "Erro ao finalizar: " + (err.message || "tente novamente");
       setAvisoFinalizacao(mensagem);
       toast.error(mensagem);
+    } finally {
+      finalizacaoEmCurso.current = false;
       setSaving(false);
     }
   }
@@ -282,7 +327,7 @@ export default function CanteiroDialog({ canteiro, open, onClose, onSaved, dados
             </div>
             <DialogFooter className="flex gap-2">
               <Button variant="outline" onClick={() => setShowFinalizarConfirm(false)}>Voltar</Button>
-              <Button variant="destructive" onClick={finalizarVao} disabled={saving}>
+              <Button variant="destructive" onClick={finalizarVao} disabled={saving || fixo}>
                 <Archive className="w-4 h-4 mr-1" />
                 {saving ? "Arquivando..." : "Confirmar Finalização"}
               </Button>
@@ -304,8 +349,8 @@ export default function CanteiroDialog({ canteiro, open, onClose, onSaved, dados
                 </div>
               )}
 
-              {/* Histórico do último ciclo finalizado (apenas ciclo) */}
-              {!fixo && canteiro.data_finalizacao && (
+              {/* Histórico arquivado independe da ocupação atual ser contínua. */}
+              {dataValida(canteiro.data_finalizacao) && (
                 <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 space-y-0.5">
                   <p className="text-xs font-semibold text-amber-700 uppercase mb-2">📦 Último Ciclo Finalizado em {moment(canteiro.data_finalizacao).format("DD/MM/YYYY")}</p>
                   {(canteiro.variedades_ultimo_ciclo || []).map((v, i) => (

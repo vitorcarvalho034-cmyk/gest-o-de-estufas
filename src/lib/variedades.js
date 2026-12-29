@@ -34,6 +34,7 @@ export const VARIEDADES = [
   "DANTE",
   "DANTE PURPLE",
   "DINK",
+  "DUTCHMASTER",
   "EIRINI",
   "FEELING GREEN DARK",
   "FELICIDADE JADE",
@@ -83,6 +84,7 @@ export const VARIEDADES = [
   "VESPA WHITE",
   "YUKIKO",
   "ZARCO",
+  "ZEMBLA GREEN",
   "ZEMBLA SUNNY",
   "ZINTA",
 ].sort();

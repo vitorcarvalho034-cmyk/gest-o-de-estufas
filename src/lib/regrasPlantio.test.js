@@ -34,6 +34,21 @@ test("classifica Crisântemo, aliases de Girassol, flores contínuas e Área 5",
   assert.equal(canteiroExigeFechamento(vazio()), false);
 });
 
+test("crisântemo oficial não herda flag fixo e fechamento misto preserva contínuas", () => {
+  for (const nome of ["Anastasia Fuego Dark", "anast.dark fuego", "DUTCHMASTER", "ZEMBLA GREEN", "Crisântemo"]) {
+    assert.equal(canteiroExigeFechamento(canteiro({ tipo_cultura: "fixo", variedades: [{ nome, quantidade: 100 }] })), true, nome);
+  }
+  const misto = canteiro({ tipo_cultura: "fixo", variedades: [
+    { nome: "Anastasia Fuego Dark", quantidade: 100 }, { nome: "Sinzii White", quantidade: 500 },
+  ], total_mudas: 600 });
+  assert.throws(() => planejarNovoPlantio([plantio({ variedade: "Macarron Blue" })], [misto]), /ciclo ativo/);
+  const fechado = prepararFechamentoCanteiro(misto, [plantio()], [], [], "2026-12-23");
+  assert.deepEqual(fechado.variedades, [{ nome: "Sinzii White", quantidade: 500 }]);
+  assert.equal(fechado.total_mudas, 500);
+  assert.equal(fechado.variedades_ultimo_ciclo[0].nome, "Anastasia Fuego Dark");
+  assert.equal(canteiroExigeFechamento(canteiro({ tipo_cultura: "fixo", variedades: [{ nome: "Macarron White", quantidade: 100 }] })), false);
+});
+
 test("novo plantio de contínua adiciona sem apagar ocupação ou histórico finalizado", () => {
   const continua = canteiro({ variedades: [{ nome: "Sinzii White", quantidade: 700 }], total_mudas: 700,
     data_finalizacao: "2026-01-01", total_colhido_cestos: 88 });

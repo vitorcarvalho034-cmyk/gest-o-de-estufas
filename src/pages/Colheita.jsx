@@ -1,5 +1,5 @@
-import { useState, useEffect } from "react";
-import { colheitasAPI, previsaoColheitaAPI } from "@/api/supabaseClient";
+import { useState, useEffect, useRef } from "react";
+import { colheitasAPI, previsaoColheitaAPI, obterStatusLeitura } from "@/api/supabaseClient";
 import { agruparPorCor, PALETA_CORES, getCorVariedade, isVariedadeFixa, isVariedadeGirassol, normalizarVariedade } from "@/lib/coresVariedades";
 import { getHastesColheita, isArea5Registro } from "@/lib/colheitaHastes";
 import { Scissors, Plus, TrendingUp, Package, Target, Calendar, Pencil, Trash2, ChevronLeft, ChevronRight } from "lucide-react";
@@ -12,6 +12,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { toast } from "sonner";
 import moment from "moment";
+import { inicioSemanaISO, intervaloSemanaISO, navegarSemanaISO, pertenceSemanaISO } from "@/lib/calendarioISO";
 
 // Flores fixas (Statice, Limonium, Girassol) ficam fora da meta principal
 const isFloraFixa = (variedade, registro = null) => isArea5Registro(registro || { variedade }) || isVariedadeFixa(variedade) || isVariedadeGirassol(variedade);
@@ -48,8 +49,8 @@ function StatCard({ icon: Icon, label, value, sub, color = "text-primary" }) {
 }
 
 export default function Colheita() {
-  const [colheitas, setColheitas] = useState([]);
-  const [previsoes, setPrevisoes] = useState([]);
+  const [colheitasCarregadas, setColheitas] = useState([]);
+  const [previsoesCarregadas, setPrevisoes] = useState([]);
   const [loading, setLoading] = useState(true);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [rapidaDialogOpen, setRapidaDialogOpen] = useState(false);
@@ -60,53 +61,100 @@ export default function Colheita() {
   const [filtroEstufa, setFiltroEstufa] = useState("todas");
   const [filtroCor, setFiltroCor] = useState("todas");
   const [semanaNav, setSemanaNav] = useState(moment().isoWeek());
-  const [anoNav, setAnoNav] = useState(moment().year());
+  const [anoNav, setAnoNav] = useState(moment().isoWeekYear());
+  const [revisao, setRevisao] = useState(0);
+  const [leitura, setLeitura] = useState({ ano: null, colheitas: "carregando", previsoes: "carregando", avisoColheitas: "", avisoPrevisoes: "" });
+  const baseAnterior = useRef({ ano: null, temColheitas: false });
 
-  async function loadColheitas(ano) {
-    try {
-      const [data, prevs] = await Promise.all([
-        colheitasAPI.listByAno(ano || anoNav),
-        previsaoColheitaAPI.list(),
-      ]);
-      setColheitas(data);
-      setPrevisoes(prevs);
-    } catch (e) {
-      console.warn('loadColheitas error:', e);
-    } finally {
+  // Recarregar passa pelo mesmo efeito, inclusive após salvar ou tentar novamente.
+  function loadColheitas() { setRevisao(r => r + 1); }
+
+  useEffect(() => {
+    let ativo = true;
+    const mesmaBase = baseAnterior.current.ano === anoNav && baseAnterior.current.temColheitas;
+    if (!mesmaBase) {
+      setColheitas([]);
+      setPrevisoes([]);
+      baseAnterior.current = { ano: anoNav, temColheitas: false };
+    }
+    setLoading(true);
+    setLeitura({ ano: anoNav, colheitas: mesmaBase ? "anterior" : "carregando", previsoes: "carregando", avisoColheitas: mesmaBase ? "Atualizando; dados anteriores deste ano ISO." : "", avisoPrevisoes: "" });
+
+    async function lerAnoISO() {
+      const ultimaSemana = moment(`${anoNav}-01-04`, "YYYY-MM-DD", true).isoWeeksInYear();
+      // A API permanece civil. Só acrescenta anos quando as bordas do ano ISO exigem.
+      const anos = [...new Set([anoNav, ...intervaloSemanaISO(1, anoNav).anosCivis, ...intervaloSemanaISO(ultimaSemana, anoNav).anosCivis])];
+      const partes = await Promise.all(anos.map(async ano => {
+        const dados = await colheitasAPI.listByAno(ano);
+        const status = obterStatusLeitura(`cache_colheitas_completo_${ano}`);
+        if (!Array.isArray(dados) || status?.origem === "indisponivel") throw new Error("Colheitas indisponíveis");
+        return { dados, status };
+      }));
+      const ids = new Set();
+      const dados = partes.flatMap(p => p.dados).filter(c => {
+        const dia = moment(String(c.data_colheita || "").slice(0, 10), "YYYY-MM-DD", true);
+        if (!dia.isValid() || dia.isoWeekYear() !== anoNav) return false;
+        // Somente IDs repetidos nas leituras sobrepostas, nunca lançamentos parecidos.
+        if (c.id != null) { if (ids.has(c.id)) return false; ids.add(c.id); }
+        return true;
+      });
+      return { dados, cache: partes.some(p => p.status?.origem === "cache") };
+    }
+    async function lerPrevisoes() {
+      const dados = await previsaoColheitaAPI.list();
+      const status = obterStatusLeitura("cache_previsao_500");
+      if (!Array.isArray(dados) || status?.origem === "indisponivel") throw new Error("Previsões indisponíveis");
+      return { dados, cache: status?.origem === "cache" };
+    }
+    async function carregar() {
+      const [col, prev] = await Promise.allSettled([lerAnoISO(), lerPrevisoes()]);
+      if (!ativo) return;
+      const estado = { ano: anoNav, colheitas: "erro", previsoes: "erro", avisoColheitas: "", avisoPrevisoes: "" };
+      if (col.status === "fulfilled") {
+        setColheitas(col.value.dados);
+        baseAnterior.current = { ano: anoNav, temColheitas: true };
+        estado.colheitas = col.value.cache ? "cache" : "ok";
+        estado.avisoColheitas = col.value.cache ? "Colheitas em cache; podem estar desatualizadas." : "";
+      } else {
+        estado.colheitas = mesmaBase ? "anterior" : "erro";
+        estado.avisoColheitas = mesmaBase ? "Falha ao atualizar colheitas. Exibindo dados anteriores deste ano ISO." : "Não foi possível carregar as colheitas deste ano ISO. Os totais estão indisponíveis (—), não zerados.";
+      }
+      if (prev.status === "fulfilled") {
+        setPrevisoes(prev.value.dados);
+        estado.previsoes = prev.value.cache ? "cache" : "ok";
+        estado.avisoPrevisoes = prev.value.cache ? "Previsões em cache; podem estar desatualizadas." : "";
+      } else {
+        estado.avisoPrevisoes = "Previsão indisponível. Meta e percentual: —. As colheitas válidas continuam visíveis.";
+      }
+      setLeitura(estado);
       setLoading(false);
     }
-  }
+    carregar();
+    return () => { ativo = false; };
+  }, [anoNav, revisao]);
 
-  useEffect(() => { loadColheitas(anoNav); }, []);
-
-
-  // Recarregar quando o ano muda (navegação entre semanas)
-  useEffect(() => {
-    setLoading(true);
-    loadColheitas(anoNav);
-  }, [anoNav]);
-
+  const mesmoContexto = leitura.ano === anoNav;
+  const colheitasDisponiveis = mesmoContexto && ["ok", "cache", "anterior"].includes(leitura.colheitas);
+  const previsoesDisponiveis = mesmoContexto && ["ok", "cache"].includes(leitura.previsoes);
+  const colheitas = colheitasDisponiveis ? colheitasCarregadas : [];
+  const previsoes = previsoesDisponiveis ? previsoesCarregadas : [];
   const currentWeek = moment().isoWeek();
-  const currentYear = moment().year();
+  const currentYear = moment().isoWeekYear();
 
   function navigateWeek(dir) {
-    let s = semanaNav + dir;
-    let a = anoNav;
-    if (s < 1) { a -= 1; s = moment(`${a}-12-31`).isoWeek(); }
-    else if (s > moment(`${a}-12-28`).isoWeek()) { a += 1; s = 1; }
-    setSemanaNav(s);
-    setAnoNav(a);
+    const proxima = navegarSemanaISO(semanaNav, anoNav, dir);
+    setSemanaNav(proxima.semana);
+    setAnoNav(proxima.ano);
   }
 
   function getWeekDates(sem, ano) {
-    const start = moment().year(ano).isoWeek(sem).startOf('isoWeek');
-    const end = moment().year(ano).isoWeek(sem).endOf('isoWeek');
-    return { start: start.format('DD/MM'), end: end.format('DD/MM') };
+    const inicio = inicioSemanaISO(sem, ano);
+    return { start: inicio.format('DD/MM'), end: inicio.clone().endOf('isoWeek').format('DD/MM') };
   }
 
   // Filtra colheitas da semana navegada
   const filtradas = colheitas.filter((c) => {
-    if (c.semana !== semanaNav) return false;
+    if (!pertenceSemanaISO(c.data_colheita, semanaNav, anoNav)) return false;
     if (filtroEstufa !== "todas" && c.estufa.toString() !== filtroEstufa) return false;
     if (buscaVariedade && !c.variedade.toLowerCase().includes(buscaVariedade.toLowerCase())) return false;
     if (filtroCor !== "todas" && getCorVariedade(c.variedade) !== filtroCor) return false;
@@ -144,23 +192,27 @@ export default function Colheita() {
 
   // Meta: apenas flores principais (sem Statice/Limonium/Girassol)
   const colhidoSemanaAtual = filtradasPrincipais.reduce((s, c) => s + getHastesColheita(c), 0);
-  const previstoSemana = previsoes
+  const previstoSemana = previsoesDisponiveis ? previsoes
     .filter(p => p.semana === semanaNav && p.ano === anoNav && !isFloraFixa(p.variedade, p))
-    .reduce((s, p) => s + ((p.hastes_previstas ?? p.pressas_previstas) || 0), 0);
-  const pctMeta = previstoSemana > 0 ? Math.round((colhidoSemanaAtual / previstoSemana) * 100) : 0;
+    .reduce((s, p) => s + ((p.hastes_previstas ?? p.pressas_previstas) || 0), 0) : null;
+  const pctMeta = previsoesDisponiveis && colheitasDisponiveis ? (previstoSemana > 0 ? Math.round((colhidoSemanaAtual / previstoSemana) * 100) : 0) : null;
 
   // Weekly trend data (last 8 weeks) — barras separadas para flores principais e fixas
   const weeklyTrend = [];
   for (let i = 7; i >= 0; i--) {
-    const w = currentWeek - i;
-    const wLabel = `S${w > 0 ? w : w + 52}`;
-    const wPrincipais = colheitas.filter((c) => c.semana === (w > 0 ? w : w + 52) && !isFloraFixa(c.variedade, c));
-    const wFixas = colheitas.filter((c) => c.semana === (w > 0 ? w : w + 52) && isFloraFixa(c.variedade, c));
+    const dia = inicioSemanaISO(currentWeek, currentYear).subtract(i, "weeks");
+    const w = dia.isoWeek();
+    const ano = dia.isoWeekYear();
+    const wLabel = `S${w}/${ano}`;
+    const disponivel = colheitasDisponiveis && ano === anoNav;
+    const registros = colheitas.filter(c => pertenceSemanaISO(c.data_colheita, w, ano));
+    const wPrincipais = registros.filter(c => !isFloraFixa(c.variedade, c));
+    const wFixas = registros.filter(c => isFloraFixa(c.variedade, c));
     weeklyTrend.push({
       semana: wLabel,
-      cestos: wPrincipais.reduce((s, c) => s + (c.cestos || 0), 0),
-      hastes: wPrincipais.reduce((s, c) => s + getHastesColheita(c), 0),
-      hastesFixas: wFixas.reduce((s, c) => s + getHastesColheita(c), 0),
+      cestos: disponivel ? wPrincipais.reduce((s, c) => s + (c.cestos || 0), 0) : null,
+      hastes: disponivel ? wPrincipais.reduce((s, c) => s + getHastesColheita(c), 0) : null,
+      hastesFixas: disponivel ? wFixas.reduce((s, c) => s + getHastesColheita(c), 0) : null,
     });
   }
 
@@ -198,12 +250,6 @@ export default function Colheita() {
     setEditingColheita(null);
   }
 
-  if (loading) return (
-    <div className="flex items-center justify-center h-full">
-      <div className="w-8 h-8 border-4 border-primary/20 border-t-primary rounded-full animate-spin" />
-    </div>
-  );
-
   return (
     <div className="p-4 sm:p-6 lg:p-8 max-w-5xl mx-auto space-y-6">
       {/* Header */}
@@ -227,6 +273,15 @@ export default function Colheita() {
         </div>
       </div>
 
+      {(loading || !mesmoContexto) && <p role="status" className="text-sm text-muted-foreground">Carregando dados deste ano ISO…</p>}
+      {mesmoContexto && (leitura.avisoColheitas || leitura.avisoPrevisoes) && (
+        <div role="status" className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 space-y-2">
+          {leitura.avisoColheitas && <p>{leitura.avisoColheitas}</p>}
+          {leitura.avisoPrevisoes && <p>{leitura.avisoPrevisoes}</p>}
+          <Button variant="outline" size="sm" onClick={loadColheitas} disabled={loading}>Tentar novamente</Button>
+        </div>
+      )}
+
       {/* Navegador de semanas */}
       <div className="bg-card border rounded-xl p-4">
         <div className="flex items-center justify-between">
@@ -248,10 +303,10 @@ export default function Colheita() {
 
       {/* Stats */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-        <StatCard icon={Package} label="Cestos" value={totalCestos.toLocaleString("pt-BR")} />
-        <StatCard icon={TrendingUp} label="Hastes" value={totalHastesTotal.toLocaleString("pt-BR")} color="text-green-600" />
-        <StatCard icon={Target} label="Registros" value={filtradasPrincipais.length} />
-        <StatCard icon={Calendar} label="Hoje" value={hojeCount} sub="colheitas" />
+        <StatCard icon={Package} label="Cestos" value={colheitasDisponiveis ? totalCestos.toLocaleString("pt-BR") : "—"} />
+        <StatCard icon={TrendingUp} label="Hastes" value={colheitasDisponiveis ? totalHastesTotal.toLocaleString("pt-BR") : "—"} color="text-green-600" />
+        <StatCard icon={Target} label="Registros" value={colheitasDisponiveis ? filtradasPrincipais.length : "—"} />
+        <StatCard icon={Calendar} label="Hoje" value={colheitasDisponiveis ? hojeCount : "—"} sub="colheitas" />
       </div>
 
       {/* Card separado para Statice/Limonium/Girassol */}
@@ -385,6 +440,7 @@ export default function Colheita() {
       {/* Weekly trend chart */}
       <div className="bg-card border rounded-xl p-4">
         <p className="text-sm font-semibold mb-3 text-foreground">Tendência Semanal — Últimas 8 Semanas</p>
+        <p className="text-xs text-muted-foreground mb-2">Semanas fora do ano ISO carregado ou sem leitura disponível: —.</p>
         <ResponsiveContainer width="100%" height={160}>
           <BarChart data={weeklyTrend} margin={{ top: 0, right: 0, left: -25, bottom: 0 }}>
             <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
@@ -413,10 +469,10 @@ export default function Colheita() {
       </div>
 
       {/* Meta da semana */}
-      {previstoSemana > 0 && (
+      {previsoesDisponiveis && colheitasDisponiveis && previstoSemana > 0 && (
         <div className="bg-gradient-to-r from-primary/10 to-accent/10 border border-primary/20 rounded-xl p-4 space-y-3">
           <div className="flex items-center justify-between">
-            <p className="text-sm font-semibold text-foreground">Meta da Semana {currentWeek}</p>
+            <p className="text-sm font-semibold text-foreground">Meta da Semana {semanaNav}</p>
             <span className={`text-xl font-bold ${
               pctMeta >= 100 ? "text-green-600" : 
               pctMeta >= 75 ? "text-amber-600" : 
@@ -536,7 +592,7 @@ export default function Colheita() {
       {sortedDates.length === 0 ? (
         <div className="text-center py-20 text-muted-foreground">
           <Scissors className="w-10 h-10 mx-auto mb-3 opacity-30" />
-          <p>Nenhuma colheita registrada</p>
+          <p>{colheitasDisponiveis ? "Nenhuma colheita registrada" : loading ? "Carregando colheitas…" : "Colheitas indisponíveis — tente novamente"}</p>
         </div>
       ) : (
         <div className="space-y-8">

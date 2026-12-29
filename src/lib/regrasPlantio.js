@@ -2,6 +2,7 @@ import moment from "moment";
 import { isVariedadeFixa, isVariedadeGirassol, normalizarVariedade } from "./coresVariedades.js";
 import { getHastesColheita, isArea5Registro, isStatice, isLimonium } from "./colheitaHastes.js";
 import { getVaos } from "./estufasConfig.js";
+import { VARIEDADES } from "./variedades.js";
 
 export class RegraPlantioError extends Error {
   constructor(message, conflitos = []) {
@@ -13,14 +14,15 @@ export class RegraPlantioError extends Error {
 
 const nomeItem = (item) => String(item?.nome || item?.variedade || "").trim();
 const chaveNome = (nome) => normalizarVariedade(String(nome)).toLocaleLowerCase("pt-BR");
+const crisantemosOficiais = new Set(VARIEDADES.filter(nome => !isVariedadeFixa(nome)).map(chaveNome));
 export const chaveCanteiroPlantio = (p) => `${Number(p.estufa)}|${p.lado}|${Number(p.vao)}|${Number(p.canteiro ?? p.numero)}`;
 const chaveVao = (p) => `${Number(p.estufa)}|${Number(p.vao)}`;
 const dataValida = (data) => typeof data === "string" && moment(data, "YYYY-MM-DD", true).isValid();
 const variedadesAtivas = (c) => (Array.isArray(c?.variedades) ? c.variedades : []).filter(v => nomeItem(v) && (v.quantidade == null || Number(v.quantidade) > 0));
 
 export function isFlorContinua(nome, canteiro = {}) {
-  // Girassol nunca herda a exceção de um canteiro marcado como fixo.
-  if (isVariedadeGirassol(nome)) return false;
+  // Culturas anuais conhecidas nunca herdam a exceção de um canteiro fixo.
+  if (isVariedadeGirassol(nome) || crisantemosOficiais.has(chaveNome(nome)) || /^cris[aâ]ntemo$/i.test(String(nome).trim())) return false;
   return canteiro.tipo_cultura === "fixo" || isVariedadeFixa(nome) || isStatice(nome) || isLimonium(nome) || /statice/i.test(nome);
 }
 

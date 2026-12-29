@@ -1,11 +1,14 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { FileText, Loader2, Plus, Trash2, CheckCircle2, PackageOpen, Printer } from "lucide-react";
 import { printCroqui } from "./CroquiPrint";
-import { plantiosAPI, canteirosAPI } from "@/api/supabaseClient";
+import { plantiosAPI, canteirosAPI, supabase } from "@/api/supabaseClient";
+import { base44 } from "@/api/base44Client";
+import { lerRegistrosPlantioConfiaveis, planejarNovoPlantio, validarLotePlantio } from "@/lib/regrasPlantio";
+import { dataCivilValida, dataLocalHoje } from "@/lib/calendarioISO";
 import { toast } from "sonner";
 import moment from "moment";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -19,10 +22,11 @@ export default function NotaFiscalDialog({ open, onClose, onSaved }) {
   const [step, setStep] = useState("upload");
   const [files, setFiles] = useState([null, null, null]);
   const [fornecedores, setFornecedores] = useState(["", "", ""]); // Fornecedor de cada arquivo
-  const [dataPlantio, setDataPlantio] = useState(new Date().toISOString().split("T")[0]);
+  const [dataPlantio, setDataPlantio] = useState(dataLocalHoje());
   const [items, setItems] = useState([]); // [{variedade, total, remaining, allocations:[{estufa,lado,vao,canteiro,quantidade}]}]
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const operacaoEmCurso = useRef(false);
 
   // Allocation form state
   const [allocForm, setAllocForm] = useState({ variedadeIdx: null, estufa: "", lado: "", vao: "", canteiro: "", quantidade: "" });
@@ -40,6 +44,9 @@ export default function NotaFiscalDialog({ open, onClose, onSaved }) {
   }
 
   async function handleExtract() {
+    if (loading || saving) return;
+    if (!navigator.onLine) { toast.error("Conecte-se à internet para ler as notas fiscais."); return; }
+    if (!dataCivilValida(dataPlantio)) { toast.error("Informe uma data de plantio válida."); return; }
     const validFiles = files.filter(Boolean);
     if (validFiles.length === 0) { toast.error("Adicione pelo menos uma nota fiscal"); return; }
     
@@ -54,6 +61,7 @@ export default function NotaFiscalDialog({ open, onClose, onSaved }) {
     setLoading(true);
     setStep("extracting");
 
+    try {
     const aggregated = {};
     for (let fileIdx = 0; fileIdx < files.length; fileIdx++) {
       const file = files[fileIdx];
@@ -90,7 +98,9 @@ export default function NotaFiscalDialog({ open, onClose, onSaved }) {
         },
       });
 
-      for (const item of (result.itens || [])) {
+      const itens = result && typeof result === "object" && "itens" in result ? result.itens : [];
+      if (!Array.isArray(itens)) throw new Error("Resposta inválida da integração de notas fiscais.");
+      for (const item of itens) {
         const key = item.variedade.trim().toUpperCase();
         aggregated[key] = (aggregated[key] || 0) + item.quantidade;
       }
@@ -106,8 +116,13 @@ export default function NotaFiscalDialog({ open, onClose, onSaved }) {
     setItems(Object.entries(aggregated).map(([variedade, total]) => ({
       variedade, total, remaining: total, allocations: []
     })));
-    setLoading(false);
     setStep("alloc");
+    } catch (erro) {
+      toast.error("Não foi possível ler a nota fiscal. A integração de leitura não respondeu; tente novamente ou utilize o Plantio por Estufa.");
+      setStep("upload");
+    } finally {
+      setLoading(false);
+    }
   }
 
   function addAllocation() {
@@ -135,52 +150,44 @@ export default function NotaFiscalDialog({ open, onClose, onSaved }) {
   }
 
   async function handleConfirm() {
+    if (operacaoEmCurso.current || loading) return;
     const hasAllocations = items.some(i => i.allocations.length > 0);
     if (!hasAllocations) { toast.error("Faça pelo menos uma alocação"); return; }
+    if (!navigator.onLine) { toast.error("Conecte-se à internet para verificar os canteiros e confirmar o plantio."); return; }
+    operacaoEmCurso.current = true;
     setSaving(true);
-    const semana = getWeekNumber(dataPlantio);
-
-    for (const item of items) {
-      for (const alloc of item.allocations) {
-        await plantiosAPI.create({
-          estufa: alloc.estufa, lado: alloc.lado, vao: alloc.vao, canteiro: alloc.canteiro,
-          variedade: item.variedade, quantidade: alloc.quantidade,
-          data_plantio: dataPlantio, semana,
-        });
-        // Update canteiro
-        const allCanteiros = await canteirosAPI.list();
-        const safeCanteiros = Array.isArray(allCanteiros) ? allCanteiros : [];
-        const matchCanteiros = safeCanteiros.filter(c =>
-          c.estufa === alloc.estufa && c.lado === alloc.lado &&
-          c.vao === alloc.vao && c.numero === alloc.canteiro
-        );
-        if (matchCanteiros.length > 0) {
-          const c = matchCanteiros[0];
-          const variedades = [...(c.variedades || [])];
-          const existing = variedades.find(v => v.nome === item.variedade);
-          if (existing) existing.quantidade += alloc.quantidade;
-          else variedades.push({ nome: item.variedade, quantidade: alloc.quantidade });
-          await canteirosAPI.update(c.id, {
-            variedades,
-            total_mudas: (c.total_mudas || 0) + alloc.quantidade
-          });
-        } else {
-          await canteirosAPI.create({
-            estufa: alloc.estufa, lado: alloc.lado, vao: alloc.vao, numero: alloc.canteiro,
-            variedades: [{ nome: item.variedade, quantidade: alloc.quantidade }],
-            total_mudas: alloc.quantidade
-          });
-        }
+    let gravacaoIniciada = false;
+    try {
+      const registros = items.flatMap(item => item.allocations.map(alloc => ({
+        estufa: Number(alloc.estufa), lado: alloc.lado, vao: Number(alloc.vao), canteiro: Number(alloc.canteiro),
+        variedade: item.variedade, quantidade: Number(alloc.quantidade),
+        data_plantio: dataPlantio, semana: getWeekNumber(dataPlantio),
+      })));
+      validarLotePlantio(registros);
+      // A mesma validação do croqui: considera também ciclos no lado oposto.
+      const atuais = await lerRegistrosPlantioConfiaveis(supabase, "canteiros");
+      const plano = planejarNovoPlantio(registros, atuais);
+      for (const item of plano.plantios) {
+        gravacaoIniciada = true;
+        await plantiosAPI.create(item.dados);
       }
+      for (const item of plano.canteiros) {
+        if (item.id) await canteirosAPI.update(item.id, item.dados);
+        else await canteirosAPI.create(item.dados);
+      }
+      toast.success("Plantio registrado com sucesso!");
+      setStep("done");
+      try { await onSaved?.(); } catch (_) { toast.error("Plantio salvo. Atualize a tela para carregar o histórico."); }
+    } catch (erro) {
+      toast.error((erro.message || "Não foi possível confirmar o plantio.") + (gravacaoIniciada ? " Pode haver gravação parcial. Atualize e confira o histórico antes de tentar novamente." : " Nenhum plantio foi enviado."));
+    } finally {
+      operacaoEmCurso.current = false;
+      setSaving(false);
     }
-
-    toast.success("Plantio registrado com sucesso!");
-    setSaving(false);
-    setStep("done");
-    onSaved();
   }
 
   function handleClose() {
+    if (loading || saving || operacaoEmCurso.current) return;
     setStep("upload");
     setFiles([null, null, null]);
     setFornecedores(["", "", ""]);
@@ -341,7 +348,7 @@ export default function NotaFiscalDialog({ open, onClose, onSaved }) {
           )}
           {step === "alloc" && (
             <>
-              <Button variant="outline" onClick={() => setStep("upload")}>Voltar</Button>
+              <Button variant="outline" onClick={() => setStep("upload")} disabled={saving}>Voltar</Button>
               <Button onClick={handleConfirm} disabled={saving || !items.some(i => i.allocations.length > 0)}>
                 {saving ? "Salvando..." : "Confirmar Plantio"}
               </Button>
