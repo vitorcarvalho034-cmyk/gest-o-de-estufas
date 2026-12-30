@@ -15,7 +15,6 @@ export function validarSelecoes(selecoes) {
     if (!variedade || !valor || typeof valor !== 'object' || Array.isArray(valor)
       || typeof valor.oferta !== 'boolean' || typeof valor.mercado !== 'boolean') throw new Error('Variedade ou marcação inválida.');
     if (Object.keys(valor).some(campo => campo !== 'oferta' && campo !== 'mercado')) throw new Error('Marcação contém campo inválido.');
-    if ((valor.oferta && !variedade.oferta) || (valor.mercado && !variedade.mercado)) throw new Error(`Destino não permitido para ${canonico}.`);
     if (valor.oferta || valor.mercado) resultado[canonico] = { oferta: valor.oferta, mercado: valor.mercado };
   }
   return resultado;

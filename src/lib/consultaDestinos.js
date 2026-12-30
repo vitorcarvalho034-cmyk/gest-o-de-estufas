@@ -1,7 +1,7 @@
 import { VARIEDADES } from './variedades.js';
 import { normalizarVariedade } from './coresVariedades.js';
 
-// Destinos permitidos informados pela fazenda. Não são seleção de melhores.
+// Referência de destinos informada pela fazenda. Não limita as melhores escolhidas manualmente.
 export const PREFERENCIAS_DESTINOS = [
   ['Brasiliana', true, false], ['Frozen', false, false], ['Jamaica', true, false],
   ['Lexy', true, true], ['Marielle', true, true], ['Naivasha', false, false],
@@ -43,7 +43,7 @@ export function listarVariedadesConsulta(variedadesExtras = []) {
   });
 }
 
-// Elegibilidade para o editor, não a lista de melhores escolhidas.
+// Filtro da referência de destinos; as melhores são definidas livremente pelo responsável.
 export function filtrarVariedadesConsulta(lista = [], { destino = 'Todas', busca = '' } = {}) {
   const termo = chaveBusca(busca);
   const alias = chaveBusca(nomeVariedadeConsulta(busca));
@@ -68,6 +68,6 @@ export function consultarMelhores(lista, selecoes = {}, filtro = {}) {
   const { destino = 'Todas', busca = '' } = filtro;
   return filtrarVariedadesConsulta(lista, { busca }).filter(v => destino === 'Todas'
     || (destino === 'Barracão' && v.barracao)
-    || (destino === 'Oferta' && v.oferta && selecoes[v.nome]?.oferta === true)
-    || (destino === 'Mercado' && v.mercado && selecoes[v.nome]?.mercado === true));
+    || (destino === 'Oferta' && selecoes[v.nome]?.oferta === true)
+    || (destino === 'Mercado' && selecoes[v.nome]?.mercado === true));
 }

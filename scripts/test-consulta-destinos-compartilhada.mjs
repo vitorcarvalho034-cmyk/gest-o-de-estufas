@@ -207,8 +207,54 @@ try {
     request('POST', { body: { selecoes: { LEXY: { oferta: false, mercado: true, desconhecido: true } }, etag: atual.etag } }));
   await rejeitar('variedade desconhecida retorna 400 sem escrita', 400,
     request('POST', { body: { selecoes: { 'VARIEDADE INEXISTENTE TESTE': { oferta: true, mercado: false } }, etag: atual.etag } }));
-  await rejeitar('Oferta para DUTCHMASTER inelegível retorna 400 sem escrita', 400,
-    request('POST', { body: { selecoes: { DUTCHMASTER: { oferta: true, mercado: false } }, etag: atual.etag } }));
+  await testar('POST autorizado aceita DUTCHMASTER em Oferta e preserva LEXY enviada junto em store clonado', async () => {
+    const antes = mockStore.snapshot();
+    const isolado = criarStoreMemoria(antes);
+    const handler = criarHandler({ abrirStore: () => isolado, chaveEdicao: () => SEGREDO });
+    const selecoes = { ...copiar(atual.selecoes), DUTCHMASTER: { oferta: true, mercado: false } };
+    const salvo = await chamar(handler, request('POST', { body: { selecoes, etag: atual.etag } }), 200);
+    assert.deepEqual(salvo.selecoes, selecoes);
+    assert.deepEqual(salvo.selecoes.LEXY, atual.selecoes.LEXY);
+    assert.notEqual(salvo.etag, atual.etag);
+    assert.equal(isolado.snapshot().escritas, antes.escritas + 1);
+    assert.deepEqual(isolado.tentativas.at(-1).opts, { onlyIfMatch: atual.etag });
+    assert.deepEqual(await chamar(handler, request(), 200), salvo);
+    assert.deepEqual(mockStore.snapshot(), antes, 'O teste clonado não altera o store original.');
+  });
+  for (const nome of ['AVILA', 'BALDR', 'BAMBINA']) {
+    await testar(`${nome} do catálogo pode ser salva em ambos; outro handler lê sem alterar etag e preserva LEXY`, async () => {
+      const listaCatalogo = listarVariedadesConsulta();
+      assert.ok(listaCatalogo.some((row) => row.nome === nome), `${nome} deve existir no catálogo.`);
+      const antes = mockStore.snapshot();
+      const isolado = criarStoreMemoria(antes);
+      const gravador = criarHandler({ abrirStore: () => isolado, chaveEdicao: () => SEGREDO });
+      const outroLeitor = criarHandler({ abrirStore: () => isolado, chaveEdicao: () => SEGREDO });
+      assert.notEqual(gravador, outroLeitor);
+      const selecoes = { ...copiar(atual.selecoes), [nome]: { oferta: true, mercado: true } };
+      const salvo = await chamar(gravador, request('POST', { body: { selecoes, etag: atual.etag } }), 200);
+      assert.deepEqual(salvo.selecoes, selecoes);
+      assert.deepEqual(salvo.selecoes.LEXY, atual.selecoes.LEXY);
+      assert.notEqual(salvo.etag, atual.etag);
+      assert.equal(isolado.snapshot().escritas, antes.escritas + 1);
+      assert.deepEqual(isolado.tentativas.at(-1).opts, { onlyIfMatch: atual.etag });
+      const depoisSalvar = isolado.snapshot();
+      const tentativasDepoisSalvar = isolado.tentativas.length;
+      for (const handler of [outroLeitor, gravador, outroLeitor]) {
+        const recebido = await chamar(handler, request(), 200);
+        assert.deepEqual(recebido, salvo);
+        assert.equal(recebido.etag, salvo.etag);
+        assert.deepEqual(recebido.selecoes.LEXY, atual.selecoes.LEXY);
+      }
+      assert.deepEqual(isolado.snapshot(), depoisSalvar, 'GET não altera dados, etag ou escritas.');
+      assert.equal(isolado.tentativas.length, tentativasDepoisSalvar, 'GET não tenta escrever.');
+      for (const destino of ['Oferta', 'Mercado']) {
+        const apenasVariedade = { [nome]: { oferta: true, mercado: true } };
+        assert.deepEqual(consultarMelhores(listaCatalogo, apenasVariedade, { destino }).map((row) => row.nome), [nome]);
+        assert.deepEqual(consultarMelhores(listaCatalogo, {}, { destino }), []);
+      }
+      assert.deepEqual(mockStore.snapshot(), antes, 'O teste clonado não altera o store original.');
+    });
+  }
   await rejeitar('JSON malformado retorna 400 sem escrita', 400,
     request('POST', { texto: '{"selecoes":' }));
   await rejeitar('body null é inválido e retorna 400 sem escrita', 400,
@@ -306,14 +352,20 @@ try {
     assert.deepEqual(nomes(consultarMelhores(lista, lexyMercado, { destino: 'Mercado' })), ['LEXY']);
     assert.deepEqual(consultarMelhores(lista, lexyMercado, { destino: 'Oferta' }), []);
   });
-  await testar('DUTCHMASTER não aparece em Oferta/Mercado mesmo com marcas verdadeiras', () => {
+  await testar('DUTCHMASTER marcada em ambos aparece em Oferta/Mercado apesar dos metadados, nunca sem seleção', () => {
     const variedade = lista.find((row) => row.nome === 'DUTCHMASTER');
     assert.ok(variedade);
     assert.equal(variedade.oferta, false);
     assert.equal(variedade.mercado, false);
     const marks = { DUTCHMASTER: { oferta: true, mercado: true } };
-    assert.deepEqual(consultarMelhores(lista, marks, { destino: 'Oferta' }), []);
-    assert.deepEqual(consultarMelhores(lista, marks, { destino: 'Mercado' }), []);
+    for (const destino of ['Oferta', 'Mercado']) {
+      assert.deepEqual(nomes(consultarMelhores(lista, marks, { destino })), ['DUTCHMASTER']);
+      assert.deepEqual(consultarMelhores(lista, undefined, { destino }), []);
+      assert.deepEqual(consultarMelhores(lista, {}, { destino }), []);
+      assert.deepEqual(consultarMelhores(lista, { DUTCHMASTER: { oferta: false, mercado: false } }, { destino }), []);
+    }
+    assert.equal(variedade.oferta, false, 'Seleções não modificam os metadados de referência.');
+    assert.equal(variedade.mercado, false, 'Seleções não modificam os metadados de referência.');
   });
   await testar('normalizarSelecoesMelhores normaliza aliases e une marcas por nome canônico', () => {
     const rows = [

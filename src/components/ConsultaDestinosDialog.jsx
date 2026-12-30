@@ -72,18 +72,18 @@ export default function ConsultaDestinosDialog({ open, onOpenChange, variedadesE
       </div>
       {base && <>
         <label className="flex shrink-0 items-center gap-2 rounded-lg border px-3 py-2"><Search className="h-4 w-4 text-muted-foreground" /><input aria-label="Buscar variedade na consulta" placeholder="Buscar variedade..." value={busca} onChange={e => setBusca(e.target.value)} className="min-w-0 flex-1 bg-transparent text-sm outline-none" /></label>
-        {editando && <p className="shrink-0 text-xs text-muted-foreground">Marque somente as melhores. Uma variedade pode ser destaque nos dois destinos. As opções indisponíveis seguem a lista informada.</p>}
+        {editando && <p className="shrink-0 text-xs text-muted-foreground">Você escolhe as melhores livremente. Todas as variedades podem ser marcadas para Oferta, Mercado ou os dois destinos.</p>}
         <div className="min-h-0 flex-1 overflow-y-auto rounded-lg border" aria-label="Lista de variedades por destino">
           <ul className="divide-y">
             {visiveis.map(v => <li key={v.nome} className="flex flex-col gap-2 p-3 sm:flex-row sm:items-center sm:justify-between">
               <span className="text-sm font-semibold text-foreground">{v.nome}</span>
               <div className="flex flex-wrap items-center gap-2">
                 {editando ? <>
-                  <label className={`flex min-h-10 items-center gap-2 rounded-md border px-2 text-xs ${!v.oferta ? 'text-muted-foreground opacity-50' : ''}`}><input type="checkbox" aria-label={`Melhor para Oferta: ${v.nome}`} checked={selecoes[v.nome]?.oferta === true} disabled={!v.oferta || salvando} onChange={e => marcar(v.nome, 'oferta', e.target.checked)} />Melhor para Oferta</label>
-                  <label className={`flex min-h-10 items-center gap-2 rounded-md border px-2 text-xs ${!v.mercado ? 'text-muted-foreground opacity-50' : ''}`}><input type="checkbox" aria-label={`Melhor para Mercado: ${v.nome}`} checked={selecoes[v.nome]?.mercado === true} disabled={!v.mercado || salvando} onChange={e => marcar(v.nome, 'mercado', e.target.checked)} />Melhor para Mercado</label>
+                  <label className="flex min-h-10 items-center gap-2 rounded-md border px-2 text-xs"><input type="checkbox" aria-label={`Melhor para Oferta: ${v.nome}`} checked={selecoes[v.nome]?.oferta === true} disabled={salvando} onChange={e => marcar(v.nome, 'oferta', e.target.checked)} />Melhor para Oferta</label>
+                  <label className="flex min-h-10 items-center gap-2 rounded-md border px-2 text-xs"><input type="checkbox" aria-label={`Melhor para Mercado: ${v.nome}`} checked={selecoes[v.nome]?.mercado === true} disabled={salvando} onChange={e => marcar(v.nome, 'mercado', e.target.checked)} />Melhor para Mercado</label>
                 </> : <>
-                  {v.oferta && selecoes[v.nome]?.oferta && <span className="rounded-full bg-amber-100 px-2 py-1 text-xs font-semibold text-amber-900">Melhor para Oferta</span>}
-                  {v.mercado && selecoes[v.nome]?.mercado && <span className="rounded-full bg-emerald-100 px-2 py-1 text-xs font-semibold text-emerald-900">Melhor para Mercado</span>}
+                  {selecoes[v.nome]?.oferta && <span className="rounded-full bg-amber-100 px-2 py-1 text-xs font-semibold text-amber-900">Melhor para Oferta</span>}
+                  {selecoes[v.nome]?.mercado && <span className="rounded-full bg-emerald-100 px-2 py-1 text-xs font-semibold text-emerald-900">Melhor para Mercado</span>}
                   {v.barracao && <span className="rounded-full bg-blue-50 px-2 py-1 text-xs text-blue-800">Barracão</span>}
                 </>}
               </div>
