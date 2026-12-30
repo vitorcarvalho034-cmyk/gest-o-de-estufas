@@ -2,11 +2,12 @@ import { useState, useEffect, useRef } from "react";
 import { colheitasAPI, previsaoColheitaAPI, obterStatusLeitura } from "@/api/supabaseClient";
 import { agruparPorCor, PALETA_CORES, getCorVariedade, isVariedadeFixa, isVariedadeGirassol, normalizarVariedade } from "@/lib/coresVariedades";
 import { getHastesColheita, isArea5Registro } from "@/lib/colheitaHastes";
-import { Scissors, Plus, TrendingUp, Package, Target, Calendar, Pencil, Trash2, ChevronLeft, ChevronRight } from "lucide-react";
+import { Scissors, Plus, TrendingUp, Package, Target, Calendar, Pencil, Trash2, ChevronLeft, ChevronRight, Search } from "lucide-react";
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from "recharts";
 import ColheitaWizard from "../components/ColheitaWizard";
 import ColheitaRapidaDialog from "../components/ColheitaRapidaDialog";
 import ColheitaLoteDialog from "../components/ColheitaLoteDialog";
+import ConsultaDestinosDialog from "../components/ConsultaDestinosDialog";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
@@ -55,6 +56,7 @@ export default function Colheita() {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [rapidaDialogOpen, setRapidaDialogOpen] = useState(false);
   const [loteDialogOpen, setLoteDialogOpen] = useState(false);
+  const [consultaDestinosOpen, setConsultaDestinosOpen] = useState(false);
   const [editingColheita, setEditingColheita] = useState(null);
   const [deleteDialog, setDeleteDialog] = useState({ open: false, id: null });
   const [buscaVariedade, setBuscaVariedade] = useState("");
@@ -263,7 +265,10 @@ export default function Colheita() {
             <p className="text-sm text-muted-foreground">Registre e acompanhe as colheitas</p>
           </div>
         </div>
-        <div className="flex gap-2 w-full sm:w-auto">
+        <div className="flex flex-wrap gap-2 w-full sm:w-auto">
+          <Button id="consultar-variedades-destino" variant="outline" onClick={() => setConsultaDestinosOpen(true)} className="gap-2 shadow-sm w-full sm:w-auto">
+            <Search className="w-4 h-4" /> Consultar variedades
+          </Button>
           <Button onClick={() => setRapidaDialogOpen(true)} className="gap-2 shadow-sm flex-1 sm:flex-none">
             <Plus className="w-4 h-4" /> Lançamento Rápido
           </Button>
@@ -697,6 +702,7 @@ export default function Colheita() {
         </div>
       )}
 
+      <ConsultaDestinosDialog open={consultaDestinosOpen} onOpenChange={setConsultaDestinosOpen} />
       <ColheitaRapidaDialog
         open={rapidaDialogOpen}
         onClose={() => setRapidaDialogOpen(false)}
