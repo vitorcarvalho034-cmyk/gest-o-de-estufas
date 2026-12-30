@@ -82,9 +82,9 @@ export default function ConsultaDestinosDialog({ open, onOpenChange, variedadesE
                   <label className="flex min-h-10 items-center gap-2 rounded-md border px-2 text-xs"><input type="checkbox" aria-label={`Melhor para Oferta: ${v.nome}`} checked={selecoes[v.nome]?.oferta === true} disabled={salvando} onChange={e => marcar(v.nome, 'oferta', e.target.checked)} />Melhor para Oferta</label>
                   <label className="flex min-h-10 items-center gap-2 rounded-md border px-2 text-xs"><input type="checkbox" aria-label={`Melhor para Mercado: ${v.nome}`} checked={selecoes[v.nome]?.mercado === true} disabled={salvando} onChange={e => marcar(v.nome, 'mercado', e.target.checked)} />Melhor para Mercado</label>
                 </> : <>
-                  {selecoes[v.nome]?.oferta && <span className="rounded-full bg-amber-100 px-2 py-1 text-xs font-semibold text-amber-900">Melhor para Oferta</span>}
-                  {selecoes[v.nome]?.mercado && <span className="rounded-full bg-emerald-100 px-2 py-1 text-xs font-semibold text-emerald-900">Melhor para Mercado</span>}
-                  {v.barracao && <span className="rounded-full bg-blue-50 px-2 py-1 text-xs text-blue-800">Barracão</span>}
+                  {(filtro === 'Todas' || filtro === 'Oferta') && selecoes[v.nome]?.oferta && <span className="rounded-full bg-amber-100 px-2 py-1 text-xs font-semibold text-amber-900">Melhor para Oferta</span>}
+                  {(filtro === 'Todas' || filtro === 'Mercado') && selecoes[v.nome]?.mercado && <span className="rounded-full bg-emerald-100 px-2 py-1 text-xs font-semibold text-emerald-900">Melhor para Mercado</span>}
+                  {(filtro === 'Todas' || filtro === 'Barracão') && v.barracao && <span className="rounded-full bg-blue-50 px-2 py-1 text-xs text-blue-800">Barracão</span>}
                 </>}
               </div>
             </li>)}
